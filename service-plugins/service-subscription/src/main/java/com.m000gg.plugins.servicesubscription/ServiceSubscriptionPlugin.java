@@ -12,6 +12,9 @@ import com.m000gg.plugins.servicesubscription.infrastructure.BillingScheduler;
 import com.m000gg.plugins.servicesubscription.infrastructure.ServiceRepository;
 import com.m000gg.plugins.servicesubscription.infrastructure.SubscriptionChargeRepository;
 import com.m000gg.plugins.servicesubscription.infrastructure.SubscriptionRepository;
+import com.m000gg.plugins.servicesubscription.ui.AdminSubscriptionPageHandler;
+import com.m000gg.plugins.servicesubscription.ui.ClientSubscriptionPageHandler;
+import com.m000gg.plugins.servicesubscription.ui.SubscriptionsDashboardSection;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -59,6 +62,11 @@ public final class ServiceSubscriptionPlugin implements Plugin {
         });
         this.billingScheduler = new BillingScheduler(this.subscriptionService, context.settings());
         this.billingScheduler.start();
+
+        context.ui().registerAdminNavigation("{{i18n:admin.nav}}", "📦");
+        context.ui().registerAdminPages(new AdminSubscriptionPageHandler(this.subscriptionService));
+        context.ui().registerClientPages(new ClientSubscriptionPageHandler(this.subscriptionService));
+        context.ui().registerClientDashboardSection(new SubscriptionsDashboardSection());
 
         log.info("Service subscription plugin enabled");
     }
