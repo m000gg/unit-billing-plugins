@@ -73,9 +73,15 @@ class ServiceSubscriptionPersistenceTest {
         ));
 
         RecordingPluginDatabase db = new RecordingPluginDatabase(serviceRow);
-        UserDirectory users = id -> Optional.of(new UserContact("user@example.com", "en"));
+        UserDirectory users = id -> Optional.of(new UserContact("user@example.com", "en", "UAH"));
         RecordingBalanceCharger charger = new RecordingBalanceCharger(
-                new ChargeResult(ChargeStatus.SUCCESS, ledgerEntryId)
+                new ChargeResult(
+                        ChargeStatus.SUCCESS,
+                        ledgerEntryId,
+                        new BigDecimal("414.59"),
+                        "UAH",
+                        new BigDecimal("41.50")
+                )
         );
 
         ServiceSubscriptionPlugin plugin = new ServiceSubscriptionPlugin();
@@ -88,6 +94,13 @@ class ServiceSubscriptionPersistenceTest {
         assertThat(result.startedAt()).isEqualTo(now);
         assertThat(db.executedSql).hasSize(3);
         assertThat(db.executedSql).noneMatch(sql -> sql.contains("core.") || sql.contains("public."));
+        assertThat(db.executedSql.get(1)).contains("INSERT INTO subscription_charge");
+        assertThat(db.executedParams.get(1)).contains(
+                new BigDecimal("9.99"),
+                new BigDecimal("414.59"),
+                "UAH",
+                new BigDecimal("41.50")
+        );
         assertThat(charger.requests).hasSize(1);
         assertThat(charger.requests.getFirst().subscriberId()).isEqualTo(subscriberId);
         assertThat(charger.requests.getFirst().amount()).isEqualByComparingTo("9.99");
@@ -165,9 +178,9 @@ class ServiceSubscriptionPersistenceTest {
         ));
 
         RecordingPluginDatabase db = new RecordingPluginDatabase(deletedServiceRow, suspendedSubscriptionRow);
-        UserDirectory users = id -> Optional.of(new UserContact("user@example.com", "en"));
+        UserDirectory users = id -> Optional.of(new UserContact("user@example.com", "en", "USD"));
         RecordingBalanceCharger charger = new RecordingBalanceCharger(
-                new ChargeResult(ChargeStatus.SUCCESS, ledgerEntryId)
+                new ChargeResult(ChargeStatus.SUCCESS, ledgerEntryId, new BigDecimal("9.99"), "USD", BigDecimal.ONE)
         );
 
         ServiceSubscriptionPlugin plugin = new ServiceSubscriptionPlugin();
@@ -196,7 +209,7 @@ class ServiceSubscriptionPersistenceTest {
         ));
 
         RecordingPluginDatabase db = new RecordingPluginDatabase(deletedServiceRow);
-        UserDirectory users = id -> Optional.of(new UserContact("user@example.com", "en"));
+        UserDirectory users = id -> Optional.of(new UserContact("user@example.com", "en", "USD"));
         RecordingBalanceCharger charger = new RecordingBalanceCharger(null);
 
         ServiceSubscriptionPlugin plugin = new ServiceSubscriptionPlugin();
@@ -344,6 +357,7 @@ class ServiceSubscriptionPersistenceTest {
         private final RowView singleRow;
         private final RowView subscriptionRow;
         private final List<String> executedSql = new ArrayList<>();
+        private final List<Object[]> executedParams = new ArrayList<>();
         private int transactions;
 
         private RecordingPluginDatabase() {
@@ -381,6 +395,7 @@ class ServiceSubscriptionPersistenceTest {
         @Override
         public int execute(String sql, Object... params) {
             executedSql.add(sql);
+            executedParams.add(params);
             return 1;
         }
 

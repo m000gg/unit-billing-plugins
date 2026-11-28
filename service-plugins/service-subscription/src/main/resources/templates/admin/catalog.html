@@ -11,6 +11,31 @@
     </div>
     [[/if]]
 
+    <section class="sub-admin__card sub-admin__fx-card">
+        <div class="sub-admin__fx-head">
+            <h2 class="sub-admin__card-title">{{i18n:admin.fx.heading}}</h2>
+            <div class="sub-admin__fx-meta">
+                <span>{{i18n:admin.fx.baseCurrency}}: <strong>[[baseCurrencyLabel]]</strong></span>
+                [[#if fxSource]]
+                <span>{{i18n:admin.fx.source}}: <strong>[[fxSource]]</strong></span>
+                [[/if]]
+                [[#if fxUpdated]]
+                <span>{{i18n:admin.fx.updated}}: [[fxUpdated]]</span>
+                [[/if]]
+            </div>
+        </div>
+
+        [[#if fxQuotes]]
+        <div class="sub-admin__fx-rates">
+            [[#each fxQuotes]]
+            <span class="sub-admin__fx-chip">1 [[baseCurrency]] = [[rate]] [[currency]]</span>
+            [[/each]]
+        </div>
+        [[else]]
+        <p class="sub-admin__muted" style="margin:0">{{i18n:admin.fx.unavailable}}</p>
+        [[/if]]
+    </section>
+
     <div class="sub-admin__grid">
         <section class="sub-admin__card">
             <h2 class="sub-admin__card-title">{{i18n:admin.create.heading}}</h2>
@@ -29,7 +54,7 @@
 
                 <div class="sub-admin__row">
                     <label class="sub-admin__field">
-                        <span>{{i18n:field.price}}</span>
+                        <span>{{i18n:field.price}}[[baseCurrencySuffix]]</span>
                         <input type="number" name="price" step="0.0001" min="0.0001" required>
                     </label>
 
@@ -55,7 +80,7 @@
                 <thead>
                 <tr>
                     <th>{{i18n:field.name}}</th>
-                    <th>{{i18n:field.price}}</th>
+                    <th>{{i18n:field.price}}[[baseCurrencySuffix]]</th>
                     <th>{{i18n:field.minPeriods}}</th>
                     <th>{{i18n:field.status}}</th>
                     <th>{{i18n:field.actions}}</th>

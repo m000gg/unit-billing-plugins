@@ -1,5 +1,7 @@
 package com.m000gg.plugins.servicesubscription.ui;
 
+import com.m000gg.plugin.api.query.fx.ExchangeRate;
+import com.m000gg.plugin.api.query.fx.ExchangeRateDirectory;
 import com.m000gg.plugin.api.ui.PluginPageHandler;
 import com.m000gg.plugin.api.ui.PluginPageRequest;
 import com.m000gg.plugin.api.ui.PluginPageResponse;
@@ -12,22 +14,29 @@ import com.m000gg.plugins.servicesubscription.domain.SubscriptionStatus;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
 import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.formatInstant;
-import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.formatPrice;
+import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.formatMoney;
+import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.formatRate;
 import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.parseUuid;
 import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.putBannerVars;
+import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.resolveBaseCurrency;
+import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.safeFindRate;
 
 public final class AdminSubscriptionPageHandler implements PluginPageHandler {
 
     private static final String BASE_PATH = "/admin/plugins/" + PluginId.VALUE;
+    private static final List<String> FX_PREVIEW_CURRENCIES = List.of("USD", "EUR", "UAH", "GBP", "PLN");
     private static final Map<String, String> SUCCESS_BANNERS = Map.of(
             "created", "{{i18n:admin.msg.created}}",
             "updated", "{{i18n:admin.msg.updated}}",
@@ -39,9 +48,18 @@ public final class AdminSubscriptionPageHandler implements PluginPageHandler {
     );
 
     private final SubscriptionService subscriptionService;
+    private final ExchangeRateDirectory exchangeRates;
 
     public AdminSubscriptionPageHandler(SubscriptionService subscriptionService) {
+        this(subscriptionService, null);
+    }
+
+    public AdminSubscriptionPageHandler(
+            SubscriptionService subscriptionService,
+            ExchangeRateDirectory exchangeRates
+    ) {
         this.subscriptionService = Objects.requireNonNull(subscriptionService, "subscriptionService");
+        this.exchangeRates = exchangeRates;
     }
 
     @Override
@@ -83,12 +101,13 @@ public final class AdminSubscriptionPageHandler implements PluginPageHandler {
                 .collect(Collectors.toSet());
         Map<UUID, String> emailsById = subscriptionService.findSubscriberEmails(subscriberIds);
 
+        String baseCurrency = resolveBaseCurrency(exchangeRates);
         List<Map<String, Object>> serviceRows = services.stream()
                 .map(service -> Map.<String, Object>of(
                         "id", service.id().toString(),
                         "name", service.name(),
                         "description", service.description(),
-                        "price", formatPrice(service.price()),
+                        "price", formatMoney(service.price(), baseCurrency),
                         "minPeriods", service.minPeriods(),
                         "active", service.serviceStatus() == ServiceStatus.ACTIVE
                 ))
@@ -102,6 +121,10 @@ public final class AdminSubscriptionPageHandler implements PluginPageHandler {
         model.put("basePath", BASE_PATH);
         model.put("csrfParam", request.csrfParameterName());
         model.put("csrfToken", request.csrfToken());
+        model.put("baseCurrency", baseCurrency != null ? baseCurrency : "");
+        model.put("baseCurrencyLabel", baseCurrency != null ? baseCurrency : "—");
+        model.put("baseCurrencySuffix", baseCurrency != null ? " (" + baseCurrency + ")" : "");
+        putFxPreviewVars(model, baseCurrency);
         model.put("services", serviceRows);
         model.put("subscriptions", subscriptionRows);
         putBannerVars(model, request.parameter("status").orElse(null), SUCCESS_BANNERS, ERROR_BANNERS);
@@ -112,6 +135,39 @@ public final class AdminSubscriptionPageHandler implements PluginPageHandler {
                 List.of(request.assetsBasePath() + "/admin.css"),
                 List.of()
         );
+    }
+
+    private void putFxPreviewVars(Map<String, Object> model, String baseCurrency) {
+        Map<String, ExchangeRate> quotes = new LinkedHashMap<>();
+        if (baseCurrency != null && exchangeRates != null) {
+            for (String target : FX_PREVIEW_CURRENCIES) {
+                if (target.equals(baseCurrency)) {
+                    continue;
+                }
+                Optional<ExchangeRate> quote = safeFindRate(exchangeRates, baseCurrency, target);
+                quote.ifPresent(rate -> quotes.put(target, rate));
+            }
+        }
+
+        if (quotes.isEmpty()) {
+            model.put("fxSource", "");
+            model.put("fxUpdated", "");
+            model.put("fxQuotes", List.of());
+            return;
+        }
+
+        ExchangeRate sample = quotes.values().iterator().next();
+        model.put("fxSource", sample.source() != null ? sample.source() : "");
+        model.put("fxUpdated", sample.fetchedAt() != null ? formatInstant(sample.fetchedAt()) : "");
+
+        List<Map<String, Object>> fxQuoteRows = new ArrayList<>(quotes.size());
+        for (Map.Entry<String, ExchangeRate> entry : quotes.entrySet()) {
+            fxQuoteRows.add(Map.of(
+                    "currency", entry.getKey(),
+                    "rate", formatRate(entry.getValue().rate())
+            ));
+        }
+        model.put("fxQuotes", fxQuoteRows);
     }
 
     private static Map<String, Object> toSubscriptionRow(
@@ -166,14 +222,16 @@ public final class AdminSubscriptionPageHandler implements PluginPageHandler {
             return PluginPageResponse.notFound();
         }
 
+        String baseCurrency = resolveBaseCurrency(exchangeRates);
         Map<String, Object> model = new HashMap<>();
         model.put("basePath", BASE_PATH);
         model.put("csrfParam", request.csrfParameterName());
         model.put("csrfToken", request.csrfToken());
+        model.put("baseCurrencySuffix", baseCurrency != null ? " (" + baseCurrency + ")" : "");
         model.put("serviceId", service.id().toString());
         model.put("serviceName", service.name());
         model.put("serviceDescription", service.description());
-        model.put("servicePrice", formatPrice(service.price()));
+        model.put("servicePrice", formatMoney(service.price(), baseCurrency));
         model.put("minPeriods", service.minPeriods());
         putBannerVars(model, request.parameter("status").orElse(null), SUCCESS_BANNERS, ERROR_BANNERS);
 
