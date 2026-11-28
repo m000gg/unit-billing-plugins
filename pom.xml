@@ -42,7 +42,7 @@
 
     <modules>
         <module>notification-plugins/email-notifier</module>
-        <module>fx-plugins/nbu-exchange-rate</module>
+        <module>service-plugins/service-subscription</module>
     </modules>
 
     <!-- ===================== SHARED DEPENDENCIES ===================== -->
