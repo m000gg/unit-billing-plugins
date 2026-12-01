@@ -35,8 +35,6 @@
         <maven-shade-plugin.version>3.6.0</maven-shade-plugin.version>
     </properties>
 
-    <dependencies>
-    </dependencies>
 
     <build>
         <plugins>
