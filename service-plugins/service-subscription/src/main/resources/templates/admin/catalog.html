@@ -1,0 +1,159 @@
+<div class="sub-admin">
+    <div class="page-header">
+        <p class="eyebrow">{{i18n:admin.eyebrow}}</p>
+        <h1>{{i18n:admin.title}}</h1>
+        <p class="page-subtitle">{{i18n:admin.subtitle}}</p>
+    </div>
+
+    [[#if hasBanner]]
+    <div class="sub-admin__alert [[#if bannerError]]sub-admin__alert--error[[else]]sub-admin__alert--success[[/if]]">
+        [[raw:bannerKey]]
+    </div>
+    [[/if]]
+
+    <div class="sub-admin__grid">
+        <section class="sub-admin__card">
+            <h2 class="sub-admin__card-title">{{i18n:admin.create.heading}}</h2>
+            <form class="sub-admin__form" method="post" action="[[basePath]]/services/create">
+                <input type="hidden" name="[[csrfParam]]" value="[[csrfToken]]">
+
+                <label class="sub-admin__field">
+                    <span>{{i18n:field.name}}</span>
+                    <input type="text" name="name" maxlength="200" required>
+                </label>
+
+                <label class="sub-admin__field">
+                    <span>{{i18n:field.description}}</span>
+                    <textarea name="description" rows="3"></textarea>
+                </label>
+
+                <div class="sub-admin__row">
+                    <label class="sub-admin__field">
+                        <span>{{i18n:field.price}}</span>
+                        <input type="number" name="price" step="0.0001" min="0.0001" required>
+                    </label>
+
+                    <label class="sub-admin__field">
+                        <span>{{i18n:field.minPeriods}}</span>
+                        <input type="number" name="minPeriods" min="0" max="120" value="0" required>
+                    </label>
+                </div>
+
+                <button class="sub-admin__btn sub-admin__btn--primary" type="submit">
+                    {{i18n:admin.create.submit}}
+                </button>
+            </form>
+        </section>
+
+        <section class="table-card sub-admin__table-section">
+            <div class="sub-admin__table-header">
+                <h2 class="sub-admin__card-title">{{i18n:admin.catalog.heading}}</h2>
+            </div>
+
+            [[#if services]]
+            <table class="user-table">
+                <thead>
+                <tr>
+                    <th>{{i18n:field.name}}</th>
+                    <th>{{i18n:field.price}}</th>
+                    <th>{{i18n:field.minPeriods}}</th>
+                    <th>{{i18n:field.status}}</th>
+                    <th>{{i18n:field.actions}}</th>
+                </tr>
+                </thead>
+                <tbody>
+                [[#each services]]
+                <tr[[#if !active]] class="row-deleted"[[/if]]>
+                    <td>
+                        <div class="sub-admin__svc-name">[[name]]</div>
+                        [[#if description]]
+                        <div class="sub-admin__svc-desc">[[description]]</div>
+                        [[/if]]
+                    </td>
+                    <td class="sub-admin__mono">[[price]] / {{i18n:unit.month}}</td>
+                    <td>[[minPeriods]]</td>
+                    <td>
+                        <span class="status-badge [[#if active]]status-active[[else]]status-inactive[[/if]]">
+                            [[#if active]]{{i18n:status.service.active}}[[else]]{{i18n:status.service.deleted}}[[/if]]
+                        </span>
+                    </td>
+                    <td>
+                        <div class="sub-admin__actions">
+                            [[#if active]]
+                            <a class="sub-admin__btn sub-admin__btn--ghost" href="[[basePath]]/services/edit?id=[[id]]">{{i18n:action.edit}}</a>
+                            <form method="post" action="[[basePath]]/services/delete">
+                                <input type="hidden" name="[[csrfParam]]" value="[[csrfToken]]">
+                                <input type="hidden" name="id" value="[[id]]">
+                                <button class="sub-admin__btn sub-admin__btn--danger" type="submit">{{i18n:action.delete}}</button>
+                            </form>
+                            [[else]]
+                            <span class="sub-admin__muted">—</span>
+                            [[/if]]
+                        </div>
+                    </td>
+                </tr>
+                [[/each]]
+                </tbody>
+            </table>
+            [[else]]
+            <p class="sub-admin__empty">{{i18n:admin.catalog.empty}}</p>
+            [[/if]]
+        </section>
+    </div>
+
+    <section class="table-card sub-admin__table-section">
+        <div class="sub-admin__table-header">
+            <h2 class="sub-admin__card-title">{{i18n:admin.subs.heading}}</h2>
+        </div>
+
+        [[#if subscriptions]]
+        <table class="user-table">
+            <thead>
+            <tr>
+                <th>{{i18n:admin.subs.id}}</th>
+                <th>{{i18n:admin.subs.subscriber}}</th>
+                <th>{{i18n:admin.subs.service}}</th>
+                <th>{{i18n:field.status}}</th>
+                <th>{{i18n:admin.subs.started}}</th>
+                <th>{{i18n:admin.subs.nextOrEnds}}</th>
+                <th>{{i18n:admin.subs.minTermEnds}}</th>
+                <th>{{i18n:admin.subs.period}}</th>
+                <th>{{i18n:field.actions}}</th>
+            </tr>
+            </thead>
+            <tbody>
+            [[#each subscriptions]]
+            <tr[[#if isCanceled]] class="row-deleted"[[/if]]>
+                <td><span class="id-cell" title="[[id]]">[[shortId]]</span></td>
+                <td><a class="table-link" href="/admin/users/profile/[[subscriberId]]">[[subscriberLabel]]</a></td>
+                <td>[[serviceName]]</td>
+                <td>
+                    <span class="status-badge [[statusBadgeClass]]">[[raw:statusI18n]]</span>
+                    [[#if canceling]] <span class="sub-admin__tag">{{i18n:admin.subs.canceling}}</span>[[/if]]
+                </td>
+                <td class="sub-admin__mono">[[startedAt]]</td>
+                <td class="sub-admin__mono">[[nextOrEnds]]</td>
+                <td class="sub-admin__mono">[[minTermEndsAt]]</td>
+                <td>#[[nextPeriodNo]]</td>
+                <td>
+                    <div class="sub-admin__actions">
+                        [[#if canCancel]]
+                        <form method="post" action="[[basePath]]/subscriptions/cancel">
+                            <input type="hidden" name="[[csrfParam]]" value="[[csrfToken]]">
+                            <input type="hidden" name="subscriptionId" value="[[id]]">
+                            <button class="sub-admin__btn sub-admin__btn--danger" type="submit">{{i18n:client.action.cancel}}</button>
+                        </form>
+                        [[else]]
+                        <span class="sub-admin__muted">—</span>
+                        [[/if]]
+                    </div>
+                </td>
+            </tr>
+            [[/each]]
+            </tbody>
+        </table>
+        [[else]]
+        <p class="sub-admin__empty">{{i18n:admin.subs.empty}}</p>
+        [[/if]]
+    </section>
+</div>

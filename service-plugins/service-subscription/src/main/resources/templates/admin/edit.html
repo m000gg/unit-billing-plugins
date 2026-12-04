@@ -1,0 +1,49 @@
+<div class="sub-admin">
+    <div class="sub-admin__top-row">
+        <div class="page-header">
+            <p class="eyebrow">{{i18n:admin.eyebrow}}</p>
+            <h1>{{i18n:admin.edit.heading}}</h1>
+            <p class="page-subtitle">[[serviceName]]</p>
+        </div>
+        <a class="sub-admin__btn sub-admin__btn--ghost" href="[[basePath]]/">{{i18n:action.back}}</a>
+    </div>
+
+    [[#if hasBanner]]
+    <div class="sub-admin__alert [[#if bannerError]]sub-admin__alert--error[[else]]sub-admin__alert--success[[/if]]">
+        [[raw:bannerKey]]
+    </div>
+    [[/if]]
+
+    <section class="sub-admin__card sub-admin__card--narrow">
+        <form class="sub-admin__form" method="post" action="[[basePath]]/services/update">
+            <input type="hidden" name="[[csrfParam]]" value="[[csrfToken]]">
+            <input type="hidden" name="id" value="[[serviceId]]">
+
+            <label class="sub-admin__field">
+                <span>{{i18n:field.name}}</span>
+                <input type="text" name="name" maxlength="200" required value="[[serviceName]]">
+            </label>
+
+            <label class="sub-admin__field">
+                <span>{{i18n:field.description}}</span>
+                <textarea name="description" rows="3">[[serviceDescription]]</textarea>
+            </label>
+
+            <div class="sub-admin__row">
+                <label class="sub-admin__field">
+                    <span>{{i18n:field.price}}</span>
+                    <input type="text" disabled value="[[servicePrice]]">
+                </label>
+
+                <label class="sub-admin__field">
+                    <span>{{i18n:field.minPeriods}}</span>
+                    <input type="number" name="minPeriods" min="0" max="120" required value="[[minPeriods]]">
+                </label>
+            </div>
+
+            <button class="sub-admin__btn sub-admin__btn--primary" type="submit">
+                {{i18n:admin.edit.submit}}
+            </button>
+        </form>
+    </section>
+</div>

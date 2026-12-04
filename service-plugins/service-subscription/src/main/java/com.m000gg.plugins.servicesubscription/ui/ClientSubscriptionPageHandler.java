@@ -18,15 +18,23 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
-import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.csrfInput;
-import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.escape;
 import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.formatInstant;
 import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.formatPrice;
 import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.parseUuid;
+import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.putBannerVars;
 
 public final class ClientSubscriptionPageHandler implements PluginPageHandler {
 
     private static final String BASE_PATH = "/client/plugins/" + PluginId.VALUE;
+    private static final Map<String, String> SUCCESS_BANNERS = Map.of(
+            "activated", "{{i18n:client.msg.activated}}",
+            "canceled", "{{i18n:client.msg.canceled}}"
+    );
+    private static final Map<String, String> ERROR_BANNERS = Map.of(
+            "insufficient_funds", "{{i18n:client.msg.insufficientFunds}}",
+            "terms_required", "{{i18n:client.msg.termsRequired}}",
+            "error", "{{i18n:msg.invalidInput}}"
+    );
 
     private final SubscriptionService subscriptionService;
 
@@ -75,181 +83,72 @@ public final class ClientSubscriptionPageHandler implements PluginPageHandler {
             }
         }
 
-        StringBuilder html = new StringBuilder();
-        html.append("<div class=\"sub-client\">");
-        html.append("<div class=\"sub-client__header\">");
-        html.append("<p class=\"statement__eyebrow\">{{i18n:client.eyebrow}}</p>");
-        html.append("<h1 class=\"statement__title\">{{i18n:client.title}}</h1>");
-        html.append("<p class=\"statement__sub sub-client__sub\">{{i18n:client.subtitle}}</p>");
-        html.append("</div>");
+        List<Map<String, Object>> subscriptionCards = subscriptions.stream()
+                .map(sub -> toSubscriptionCard(sub, servicesById.get(sub.serviceId())))
+                .toList();
 
-        appendBanner(html, request.parameter("status").orElse(null));
+        List<Map<String, Object>> catalogCards = activeServices.stream()
+                .map(service -> toCatalogCard(service, liveByServiceId.get(service.id())))
+                .toList();
 
-        // My subscriptions
-        html.append("<section class=\"sub-client__section\">");
-        html.append("<h2 class=\"sub-client__section-title\">{{i18n:client.mine.heading}}</h2>");
-
-        if (subscriptions.isEmpty()) {
-            html.append("<div class=\"sub-client__card\"><p class=\"sub-client__empty\">")
-                    .append("{{i18n:client.mine.empty}}</p></div>");
-        } else {
-            html.append("<div class=\"sub-client__list\">");
-            for (Subscription sub : subscriptions) {
-                Service svc = servicesById.get(sub.serviceId());
-                String serviceName = svc != null ? svc.name() : sub.serviceId().toString();
-                String priceText = svc != null ? formatPrice(svc.price()) : "—";
-
-                html.append("<article class=\"sub-client__card\">");
-                html.append("<div class=\"sub-client__card-head\">");
-                html.append("<div>");
-                html.append("<h3 class=\"sub-client__name\">").append(escape(serviceName)).append("</h3>");
-                html.append("<div class=\"sub-client__price\">")
-                        .append(escape(priceText))
-                        .append(" / {{i18n:unit.month}}</div>");
-                html.append("</div>");
-                html.append("<span class=\"ledger-row__type-badge ")
-                        .append(statusBadgeClass(sub.status()))
-                        .append("\">")
-                        .append(statusI18n(sub.status()))
-                        .append("</span>");
-                html.append("</div>");
-
-                html.append("<div class=\"sub-client__meta\">");
-                if (sub.status() == SubscriptionStatus.ACTIVE) {
-                    if (sub.cancelAtPeriodEnd()) {
-                        html.append("<span>{{i18n:client.sub.endsAt}}: <strong>")
-                                .append(escape(formatInstant(sub.endsAt())))
-                                .append("</strong></span>");
-                    } else {
-                        html.append("<span>{{i18n:client.sub.nextBilling}}: <strong>")
-                                .append(escape(formatInstant(sub.nextBillingAt())))
-                                .append("</strong></span>");
-                    }
-                    if (sub.minTermEndsAt() != null && sub.startedAt() != null
-                            && sub.minTermEndsAt().isAfter(sub.startedAt())) {
-                        html.append("<span>{{i18n:client.sub.minTermEnds}}: ")
-                                .append(escape(formatInstant(sub.minTermEndsAt())))
-                                .append("</span>");
-                    }
-                } else if (sub.status() == SubscriptionStatus.SUSPENDED) {
-                    html.append("<span class=\"sub-client__warn\">{{i18n:client.sub.suspendedHint}}</span>");
-                } else {
-                    html.append("<span>{{i18n:client.sub.endedAt}}: ")
-                            .append(escape(formatInstant(sub.endsAt())))
-                            .append("</span>");
-                }
-                html.append("</div>");
-
-                if (sub.status() == SubscriptionStatus.SUSPENDED) {
-                    html.append("<form class=\"sub-client__subscribe-form\" method=\"post\" action=\"")
-                            .append(BASE_PATH).append("/subscribe\">");
-                    html.append(csrfInput(request));
-                    html.append("<input type=\"hidden\" name=\"serviceId\" value=\"")
-                            .append(escape(sub.serviceId().toString())).append("\">");
-                    appendLegalConsent(html, svc != null ? svc.minPeriods() : 0);
-                    html.append("<div class=\"sub-client__actions\">");
-                    html.append("<a class=\"sub-client__btn sub-client__btn--ghost\" href=\"")
-                            .append(BASE_PATH).append("/charges?subscriptionId=")
-                            .append(escape(sub.id().toString()))
-                            .append("\">{{i18n:client.action.charges}}</a>");
-                    html.append("<button class=\"sub-client__btn sub-client__btn--primary\" type=\"submit\">");
-                    html.append("{{i18n:client.action.retryPay}}");
-                    html.append("</button>");
-                    html.append("</div>");
-                    html.append("</form>");
-
-                    html.append("<div class=\"sub-client__actions\">");
-                    html.append("<form method=\"post\" action=\"")
-                            .append(BASE_PATH).append("/cancel\">");
-                    html.append(csrfInput(request));
-                    html.append("<input type=\"hidden\" name=\"subscriptionId\" value=\"")
-                            .append(escape(sub.id().toString())).append("\">");
-                    html.append("<button class=\"sub-client__btn sub-client__btn--danger\" type=\"submit\">");
-                    html.append("{{i18n:client.action.cancel}}");
-                    html.append("</button></form>");
-                    html.append("</div>");
-                } else {
-                    html.append("<div class=\"sub-client__actions\">");
-                    html.append("<a class=\"sub-client__btn sub-client__btn--ghost\" href=\"")
-                            .append(BASE_PATH).append("/charges?subscriptionId=")
-                            .append(escape(sub.id().toString()))
-                            .append("\">{{i18n:client.action.charges}}</a>");
-
-                    if (sub.status() == SubscriptionStatus.ACTIVE && !sub.cancelAtPeriodEnd()) {
-                        html.append("<form method=\"post\" action=\"")
-                                .append(BASE_PATH).append("/cancel\">");
-                        html.append(csrfInput(request));
-                        html.append("<input type=\"hidden\" name=\"subscriptionId\" value=\"")
-                                .append(escape(sub.id().toString())).append("\">");
-                        html.append("<button class=\"sub-client__btn sub-client__btn--danger\" type=\"submit\">");
-                        html.append("{{i18n:client.action.cancel}}");
-                        html.append("</button></form>");
-                    }
-                    html.append("</div>");
-                }
-                html.append("</article>");
-            }
-            html.append("</div>");
-        }
-        html.append("</section>");
-
-        // Available catalog
-        html.append("<section class=\"sub-client__section\">");
-        html.append("<h2 class=\"sub-client__section-title\">{{i18n:client.catalog.heading}}</h2>");
-
-        if (activeServices.isEmpty()) {
-            html.append("<div class=\"sub-client__card\"><p class=\"sub-client__empty\">")
-                    .append("{{i18n:client.catalog.empty}}</p></div>");
-        } else {
-            html.append("<div class=\"sub-client__catalog\">");
-            for (Service service : activeServices) {
-                Subscription existingLive = liveByServiceId.get(service.id());
-
-                html.append("<article class=\"sub-client__card\">");
-                html.append("<h3 class=\"sub-client__name\">").append(escape(service.name())).append("</h3>");
-                if (!service.description().isBlank()) {
-                    html.append("<p class=\"sub-client__desc\">")
-                            .append(escape(service.description())).append("</p>");
-                }
-                html.append("<div class=\"sub-client__catalog-meta\">");
-                html.append("<span class=\"sub-client__price\">")
-                        .append(escape(formatPrice(service.price())))
-                        .append(" / {{i18n:unit.month}}</span>");
-                if (service.minPeriods() > 0) {
-                    html.append("<span class=\"sub-client__term\">{{i18n:field.minPeriods}}: ")
-                            .append(service.minPeriods())
-                            .append(" {{i18n:unit.month}}</span>");
-                }
-                html.append("</div>");
-
-                if (existingLive != null && existingLive.status() == SubscriptionStatus.ACTIVE) {
-                    html.append("<span class=\"ledger-row__type-badge sub-client__badge--active\">")
-                            .append("{{i18n:client.catalog.alreadyActive}}</span>");
-                } else {
-                    html.append("<form class=\"sub-client__subscribe-form\" method=\"post\" action=\"")
-                            .append(BASE_PATH).append("/subscribe\">");
-                    html.append(csrfInput(request));
-                    html.append("<input type=\"hidden\" name=\"serviceId\" value=\"")
-                            .append(escape(service.id().toString())).append("\">");
-                    appendLegalConsent(html, service.minPeriods());
-                    html.append("<button class=\"sub-client__btn sub-client__btn--primary\" type=\"submit\">");
-                    html.append(existingLive != null
-                            ? "{{i18n:client.action.retryPay}}"
-                            : "{{i18n:client.action.subscribe}}");
-                    html.append("</button></form>");
-                }
-                html.append("</article>");
-            }
-            html.append("</div>");
-        }
-        html.append("</section>");
-        html.append("</div>");
+        Map<String, Object> model = new HashMap<>();
+        model.put("basePath", BASE_PATH);
+        model.put("csrfParam", request.csrfParameterName());
+        model.put("csrfToken", request.csrfToken());
+        model.put("subscriptions", subscriptionCards);
+        model.put("catalog", catalogCards);
+        putBannerVars(model, request.parameter("status").orElse(null), SUCCESS_BANNERS, ERROR_BANNERS);
 
         return PluginPageResponse.html(
                 "{{i18n:client.title}}",
-                html.toString(),
+                HtmlTemplates.render("client/home.html", model),
                 List.of(request.assetsBasePath() + "/client.css"),
                 List.of()
+        );
+    }
+
+    private static Map<String, Object> toSubscriptionCard(Subscription sub, Service svc) {
+        String serviceName = svc != null ? svc.name() : sub.serviceId().toString();
+        String priceText = svc != null ? formatPrice(svc.price()) : "—";
+        int svcMinPeriods = svc != null ? svc.minPeriods() : 0;
+
+        boolean isActive = sub.status() == SubscriptionStatus.ACTIVE;
+        boolean isSuspended = sub.status() == SubscriptionStatus.SUSPENDED;
+        boolean hasMinTerm = sub.minTermEndsAt() != null
+                && sub.startedAt() != null
+                && sub.minTermEndsAt().isAfter(sub.startedAt());
+        Instant metaDate = sub.cancelAtPeriodEnd() ? sub.endsAt() : sub.nextBillingAt();
+
+        return Map.ofEntries(
+                Map.entry("id", sub.id().toString()),
+                Map.entry("serviceId", sub.serviceId().toString()),
+                Map.entry("serviceName", serviceName),
+                Map.entry("priceText", priceText),
+                Map.entry("badgeClass", statusBadgeClass(sub.status())),
+                Map.entry("statusI18n", statusI18n(sub.status())),
+                Map.entry("isActive", isActive),
+                Map.entry("cancelAtPeriodEnd", sub.cancelAtPeriodEnd()),
+                Map.entry("metaDate", formatInstant(metaDate)),
+                Map.entry("hasMinTerm", hasMinTerm),
+                Map.entry("minTermEndsAt", formatInstant(sub.minTermEndsAt())),
+                Map.entry("isSuspended", isSuspended),
+                Map.entry("endedAt", formatInstant(sub.endsAt())),
+                Map.entry("canCancel", isActive && !sub.cancelAtPeriodEnd()),
+                Map.entry("svcHasMinTerm", svcMinPeriods > 0),
+                Map.entry("svcMinPeriods", svcMinPeriods)
+        );
+    }
+
+    private static Map<String, Object> toCatalogCard(Service service, Subscription existingLive) {
+        return Map.of(
+                "id", service.id().toString(),
+                "name", service.name(),
+                "description", service.description(),
+                "price", formatPrice(service.price()),
+                "hasMinTerm", service.minPeriods() > 0,
+                "minPeriods", service.minPeriods(),
+                "alreadyActive", existingLive != null && existingLive.status() == SubscriptionStatus.ACTIVE,
+                "isRetry", existingLive != null
         );
     }
 
@@ -274,54 +173,24 @@ public final class ClientSubscriptionPageHandler implements PluginPageHandler {
                 .orElse(subscription.serviceId().toString());
         List<SubscriptionCharge> charges = subscriptionService.findChargesBySubscription(subscriptionId);
 
-        StringBuilder html = new StringBuilder();
-        html.append("<div class=\"sub-client\">");
-        html.append("<div class=\"sub-client__header sub-client__header--row\">");
-        html.append("<div>");
-        html.append("<p class=\"statement__eyebrow\">{{i18n:client.eyebrow}}</p>");
-        html.append("<h1 class=\"statement__title\">{{i18n:client.charges.heading}}</h1>");
-        html.append("<p class=\"statement__sub sub-client__sub\">").append(escape(serviceName)).append("</p>");
-        html.append("</div>");
-        html.append("<a class=\"sub-client__btn sub-client__btn--ghost\" href=\"")
-                .append(BASE_PATH).append("/\">{{i18n:action.back}}</a>");
-        html.append("</div>");
+        List<Map<String, Object>> chargeRows = charges.stream()
+                .map(charge -> Map.<String, Object>of(
+                        "periodNo", charge.periodNo(),
+                        "amount", formatPrice(charge.amount()),
+                        "success", charge.status() == SubscriptionChargeStatus.SUCCESS,
+                        "attemptedAt", formatInstant(charge.attemptedAt())
+                ))
+                .toList();
 
-        html.append("<div class=\"ledger\">");
-        html.append("<div class=\"ledger__header\">");
-        html.append("<h2 class=\"ledger__title\">{{i18n:client.charges.heading}}</h2>");
-        html.append("</div>");
-        if (charges.isEmpty()) {
-            html.append("<div class=\"ledger__empty\">{{i18n:client.charges.empty}}</div>");
-        } else {
-            html.append("<table class=\"sub-client__table\">");
-            html.append("<thead><tr>");
-            html.append("<th>{{i18n:client.charges.period}}</th>");
-            html.append("<th>{{i18n:field.price}}</th>");
-            html.append("<th>{{i18n:field.status}}</th>");
-            html.append("<th>{{i18n:client.charges.date}}</th>");
-            html.append("</tr></thead><tbody>");
-
-            for (SubscriptionCharge charge : charges) {
-                boolean ok = charge.status() == SubscriptionChargeStatus.SUCCESS;
-                html.append("<tr>");
-                html.append("<td class=\"sub-client__mono\">#").append(charge.periodNo()).append("</td>");
-                html.append("<td class=\"sub-client__mono\">").append(escape(formatPrice(charge.amount()))).append("</td>");
-                html.append("<td><span class=\"ledger-row__type-badge ")
-                        .append(ok ? "sub-client__badge--active" : "sub-client__badge--suspended")
-                        .append("\">")
-                        .append(ok ? "{{i18n:status.charge.success}}" : "{{i18n:status.charge.failed}}")
-                        .append("</span></td>");
-                html.append("<td class=\"sub-client__mono\">").append(escape(formatInstant(charge.attemptedAt()))).append("</td>");
-                html.append("</tr>");
-            }
-            html.append("</tbody></table>");
-        }
-        html.append("</div>");
-        html.append("</div>");
+        String body = HtmlTemplates.render("client/charges.html", Map.of(
+                "serviceName", serviceName,
+                "basePath", BASE_PATH,
+                "charges", chargeRows
+        ));
 
         return PluginPageResponse.html(
                 "{{i18n:client.charges.heading}}",
-                html.toString(),
+                body,
                 List.of(request.assetsBasePath() + "/client.css"),
                 List.of()
         );
@@ -365,26 +234,6 @@ public final class ClientSubscriptionPageHandler implements PluginPageHandler {
         }
     }
 
-    private static void appendLegalConsent(StringBuilder html, int minPeriods) {
-        html.append("<div class=\"sub-client__legal\">");
-        html.append("<p class=\"sub-client__legal-text\">");
-        html.append("{{i18n:client.legal.recurring}} ");
-        if (minPeriods > 0) {
-            html.append("{{i18n:client.legal.minTermPrefix}} <strong>")
-                    .append(minPeriods)
-                    .append(" {{i18n:unit.month}}</strong>. ");
-        } else {
-            html.append("{{i18n:client.legal.noMinTerm}} ");
-        }
-        html.append("{{i18n:client.legal.cancellation}}");
-        html.append("</p>");
-        html.append("<label class=\"sub-client__checkbox\">");
-        html.append("<input type=\"checkbox\" name=\"termsAccepted\" value=\"true\" required>");
-        html.append("<span>{{i18n:client.legal.checkbox}}</span>");
-        html.append("</label>");
-        html.append("</div>");
-    }
-
     private static String statusBadgeClass(SubscriptionStatus status) {
         return switch (status) {
             case ACTIVE -> "sub-client__badge--active";
@@ -399,35 +248,5 @@ public final class ClientSubscriptionPageHandler implements PluginPageHandler {
             case SUSPENDED -> "{{i18n:status.sub.suspended}}";
             case CANCELED -> "{{i18n:status.sub.canceled}}";
         };
-    }
-
-    private static void appendBanner(StringBuilder html, String statusFlag) {
-        if (statusFlag == null || statusFlag.isBlank()) {
-            return;
-        }
-        String key;
-        boolean error = false;
-        switch (statusFlag) {
-            case "activated" -> key = "{{i18n:client.msg.activated}}";
-            case "canceled" -> key = "{{i18n:client.msg.canceled}}";
-            case "insufficient_funds" -> {
-                key = "{{i18n:client.msg.insufficientFunds}}";
-                error = true;
-            }
-            case "terms_required" -> {
-                key = "{{i18n:client.msg.termsRequired}}";
-                error = true;
-            }
-            case "error" -> {
-                key = "{{i18n:msg.invalidInput}}";
-                error = true;
-            }
-            default -> {
-                return;
-            }
-        }
-        html.append("<div class=\"sub-client__alert ")
-                .append(error ? "sub-client__alert--error" : "sub-client__alert--success")
-                .append("\">").append(key).append("</div>");
     }
 }

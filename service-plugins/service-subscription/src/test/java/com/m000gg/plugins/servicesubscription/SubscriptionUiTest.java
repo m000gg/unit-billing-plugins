@@ -227,6 +227,125 @@ class SubscriptionUiTest {
         }
     }
 
+    @Test
+    void rendersAdminEditClientSuspendedAndChargesTemplatesWithEscaping() {
+        CapturingUi ui = new CapturingUi();
+        UUID ownerId = UUID.randomUUID();
+        UUID serviceId = UUID.randomUUID();
+        UUID subId = UUID.randomUUID();
+
+        RowView svcRow = row(Map.of(
+                "id", serviceId,
+                "name", "<b>Plan</b> & [[raw]]",
+                "description", "Line \"1\"",
+                "price", new BigDecimal("15.50"),
+                "status", ServiceStatus.ACTIVE.name(),
+                "min_periods", 3,
+                "period_unit", "MONTH"
+        ));
+        RowView suspendedSub = row(Map.ofEntries(
+                Map.entry("id", subId),
+                Map.entry("subscriber_id", ownerId),
+                Map.entry("service_id", serviceId),
+                Map.entry("status", SubscriptionStatus.SUSPENDED.name()),
+                Map.entry("started_at", Instant.parse("2026-11-01T00:00:00Z")),
+                Map.entry("min_term_ends_at", Instant.parse("2027-02-01T00:00:00Z")),
+                Map.entry("anchor_at", Instant.parse("2026-11-01T00:00:00Z")),
+                Map.entry("periods_since_anchor", 1),
+                Map.entry("next_period_no", 2),
+                Map.entry("next_billing_at", Instant.parse("2026-12-01T00:00:00Z")),
+                Map.entry("cancel_at_period_end", false),
+                Map.entry("version", 0L)
+        ));
+        RowView chargeRow = row(Map.of(
+                "id", UUID.randomUUID(),
+                "subscription_id", subId,
+                "period_no", 1,
+                "period_start", Instant.parse("2026-11-01T00:00:00Z"),
+                "amount", new BigDecimal("15.50"),
+                "status", "SUCCESS",
+                "ledger_entry_id", UUID.randomUUID(),
+                "attempted_at", Instant.parse("2026-11-01T00:00:00Z")
+        ));
+
+        PluginDatabase db = new PluginDatabase() {
+            @Override
+            public <T> List<T> query(String sql, RowMapper<T> mapper, Object... params) {
+                List<RowView> rows = sql.contains("FROM service") ? List.of(svcRow)
+                        : sql.contains("FROM subscription_charge") ? List.of(chargeRow)
+                        : List.of(suspendedSub);
+                return rows.stream().map(mapper::map).toList();
+            }
+
+            @Override
+            public <T> Optional<T> queryOne(String sql, RowMapper<T> mapper, Object... params) {
+                List<RowView> rows = queryRaw(sql);
+                return rows.isEmpty() ? Optional.empty() : Optional.ofNullable(mapper.map(rows.getFirst()));
+            }
+
+            private List<RowView> queryRaw(String sql) {
+                if (sql.contains("FROM service")) {
+                    return List.of(svcRow);
+                }
+                if (sql.contains("FROM subscription_charge")) {
+                    return List.of(chargeRow);
+                }
+                return List.of(suspendedSub);
+            }
+
+            @Override
+            public int execute(String sql, Object... params) {
+                return 1;
+            }
+
+            @Override
+            public <T> T inTransaction(Supplier<T> action) {
+                return action.get();
+            }
+
+            @Override
+            public void inTransaction(Runnable action) {
+                action.run();
+            }
+        };
+
+        ServiceSubscriptionPlugin plugin = new ServiceSubscriptionPlugin();
+        plugin.onEnable(contextWith(
+                db,
+                id -> Optional.of(new UserContact("owner@example.com", "en")),
+                req -> new ChargeResult(ChargeStatus.SUCCESS, UUID.randomUUID()),
+                ui
+        ));
+
+        try {
+            PluginPageResponse.Html editResp = (PluginPageResponse.Html) ui.adminHandler.handle(pageRequest(
+                    "GET", "/services/edit", UUID.randomUUID(), Map.of("id", List.of(serviceId.toString()), "status", List.of("invalid_input"))
+            ));
+            assertThat(editResp.body()).contains("&lt;b&gt;Plan&lt;/b&gt; &amp; [[raw]]");
+            assertThat(editResp.body()).contains("Line &quot;1&quot;");
+            assertThat(editResp.body()).contains("{{i18n:msg.invalidInput}}");
+            assertThat(editResp.body()).contains("name=\"_csrf\" value=\"tok-123\"");
+
+            PluginPageResponse.Html clientHome = (PluginPageResponse.Html) ui.clientHandler.handle(pageRequest(
+                    "GET", "/", ownerId, Map.of("status", List.of("insufficient_funds"))
+            ));
+            assertThat(clientHome.body()).contains("{{i18n:client.msg.insufficientFunds}}");
+            assertThat(clientHome.body()).contains("{{i18n:client.sub.suspendedHint}}");
+            assertThat(clientHome.body()).contains("{{i18n:client.action.retryPay}}");
+            assertThat(clientHome.body()).contains("&lt;b&gt;Plan&lt;/b&gt; &amp; [[raw]]");
+            assertThat(clientHome.body()).doesNotContain("[[raw:");
+
+            PluginPageResponse.Html chargesResp = (PluginPageResponse.Html) ui.clientHandler.handle(pageRequest(
+                    "GET", "/charges", ownerId, Map.of("subscriptionId", List.of(subId.toString()))
+            ));
+            assertThat(chargesResp.body()).contains("&lt;b&gt;Plan&lt;/b&gt; &amp; [[raw]]");
+            assertThat(chargesResp.body()).contains("{{i18n:status.charge.success}}");
+            assertThat(chargesResp.body()).contains("#1");
+        } finally {
+            plugin.onDisable();
+        }
+    }
+
     private static PluginPageRequest pageRequest(
             String method,
             String path,

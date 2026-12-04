@@ -20,15 +20,23 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
-import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.csrfInput;
-import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.escape;
 import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.formatInstant;
 import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.formatPrice;
 import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.parseUuid;
+import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.putBannerVars;
 
 public final class AdminSubscriptionPageHandler implements PluginPageHandler {
 
     private static final String BASE_PATH = "/admin/plugins/" + PluginId.VALUE;
+    private static final Map<String, String> SUCCESS_BANNERS = Map.of(
+            "created", "{{i18n:admin.msg.created}}",
+            "updated", "{{i18n:admin.msg.updated}}",
+            "deleted", "{{i18n:admin.msg.deleted}}",
+            "sub_canceled", "{{i18n:admin.msg.subCanceled}}"
+    );
+    private static final Map<String, String> ERROR_BANNERS = Map.of(
+            "invalid_input", "{{i18n:msg.invalidInput}}"
+    );
 
     private final SubscriptionService subscriptionService;
 
@@ -75,207 +83,73 @@ public final class AdminSubscriptionPageHandler implements PluginPageHandler {
                 .collect(Collectors.toSet());
         Map<UUID, String> emailsById = subscriptionService.findSubscriberEmails(subscriberIds);
 
-        String statusFlag = request.parameter("status").orElse(null);
+        List<Map<String, Object>> serviceRows = services.stream()
+                .map(service -> Map.<String, Object>of(
+                        "id", service.id().toString(),
+                        "name", service.name(),
+                        "description", service.description(),
+                        "price", formatPrice(service.price()),
+                        "minPeriods", service.minPeriods(),
+                        "active", service.serviceStatus() == ServiceStatus.ACTIVE
+                ))
+                .toList();
 
-        StringBuilder html = new StringBuilder();
-        html.append("<div class=\"sub-admin\">");
+        List<Map<String, Object>> subscriptionRows = subscriptions.stream()
+                .map(sub -> toSubscriptionRow(sub, servicesById, emailsById))
+                .toList();
 
-        html.append("<div class=\"page-header\">");
-        html.append("<p class=\"eyebrow\">{{i18n:admin.eyebrow}}</p>");
-        html.append("<h1>{{i18n:admin.title}}</h1>");
-        html.append("<p class=\"page-subtitle\">{{i18n:admin.subtitle}}</p>");
-        html.append("</div>");
-
-        appendBanner(html, statusFlag);
-
-        html.append("<div class=\"sub-admin__grid\">");
-
-        // Create service card
-        html.append("<section class=\"sub-admin__card\">");
-        html.append("<h2 class=\"sub-admin__card-title\">{{i18n:admin.create.heading}}</h2>");
-        html.append("<form class=\"sub-admin__form\" method=\"post\" action=\"")
-                .append(BASE_PATH).append("/services/create\">");
-        html.append(csrfInput(request));
-
-        html.append("<label class=\"sub-admin__field\">");
-        html.append("<span>{{i18n:field.name}}</span>");
-        html.append("<input type=\"text\" name=\"name\" maxlength=\"200\" required>");
-        html.append("</label>");
-
-        html.append("<label class=\"sub-admin__field\">");
-        html.append("<span>{{i18n:field.description}}</span>");
-        html.append("<textarea name=\"description\" rows=\"3\"></textarea>");
-        html.append("</label>");
-
-        html.append("<div class=\"sub-admin__row\">");
-        html.append("<label class=\"sub-admin__field\">");
-        html.append("<span>{{i18n:field.price}}</span>");
-        html.append("<input type=\"number\" name=\"price\" step=\"0.0001\" min=\"0.0001\" required>");
-        html.append("</label>");
-
-        html.append("<label class=\"sub-admin__field\">");
-        html.append("<span>{{i18n:field.minPeriods}}</span>");
-        html.append("<input type=\"number\" name=\"minPeriods\" min=\"0\" max=\"120\" value=\"0\" required>");
-        html.append("</label>");
-        html.append("</div>");
-
-        html.append("<button class=\"sub-admin__btn sub-admin__btn--primary\" type=\"submit\">");
-        html.append("{{i18n:admin.create.submit}}");
-        html.append("</button>");
-        html.append("</form>");
-        html.append("</section>");
-
-        // Catalog table card
-        html.append("<section class=\"table-card sub-admin__table-section\">");
-        html.append("<div class=\"sub-admin__table-header\">");
-        html.append("<h2 class=\"sub-admin__card-title\">{{i18n:admin.catalog.heading}}</h2>");
-        html.append("</div>");
-
-        if (services.isEmpty()) {
-            html.append("<p class=\"sub-admin__empty\">{{i18n:admin.catalog.empty}}</p>");
-        } else {
-            html.append("<table class=\"user-table\">");
-            html.append("<thead><tr>");
-            html.append("<th>{{i18n:field.name}}</th>");
-            html.append("<th>{{i18n:field.price}}</th>");
-            html.append("<th>{{i18n:field.minPeriods}}</th>");
-            html.append("<th>{{i18n:field.status}}</th>");
-            html.append("<th>{{i18n:field.actions}}</th>");
-            html.append("</tr></thead><tbody>");
-
-            for (Service service : services) {
-                boolean active = service.serviceStatus() == ServiceStatus.ACTIVE;
-                html.append("<tr").append(active ? "" : " class=\"row-deleted\"").append(">");
-                html.append("<td>");
-                html.append("<div class=\"sub-admin__svc-name\">").append(escape(service.name())).append("</div>");
-                if (!service.description().isBlank()) {
-                    html.append("<div class=\"sub-admin__svc-desc\">")
-                            .append(escape(service.description()))
-                            .append("</div>");
-                }
-                html.append("</td>");
-                html.append("<td class=\"sub-admin__mono\">")
-                        .append(escape(formatPrice(service.price())))
-                        .append(" / {{i18n:unit.month}}</td>");
-                html.append("<td>").append(service.minPeriods()).append("</td>");
-                html.append("<td><span class=\"status-badge ")
-                        .append(active ? "status-active" : "status-inactive")
-                        .append("\">")
-                        .append(active ? "{{i18n:status.service.active}}" : "{{i18n:status.service.deleted}}")
-                        .append("</span></td>");
-                html.append("<td><div class=\"sub-admin__actions\">");
-                if (active) {
-                    html.append("<a class=\"sub-admin__btn sub-admin__btn--ghost\" href=\"")
-                            .append(BASE_PATH).append("/services/edit?id=")
-                            .append(escape(service.id().toString()))
-                            .append("\">{{i18n:action.edit}}</a>");
-
-                    html.append("<form method=\"post\" action=\"")
-                            .append(BASE_PATH).append("/services/delete\">");
-                    html.append(csrfInput(request));
-                    html.append("<input type=\"hidden\" name=\"id\" value=\"")
-                            .append(escape(service.id().toString())).append("\">");
-                    html.append("<button class=\"sub-admin__btn sub-admin__btn--danger\" type=\"submit\">");
-                    html.append("{{i18n:action.delete}}");
-                    html.append("</button></form>");
-                } else {
-                    html.append("<span class=\"sub-admin__muted\">—</span>");
-                }
-                html.append("</div></td>");
-                html.append("</tr>");
-            }
-
-            html.append("</tbody></table>");
-        }
-        html.append("</section>");
-        html.append("</div>");
-
-        // All plugin subscriptions table
-        html.append("<section class=\"table-card sub-admin__table-section\">");
-        html.append("<div class=\"sub-admin__table-header\">");
-        html.append("<h2 class=\"sub-admin__card-title\">{{i18n:admin.subs.heading}}</h2>");
-        html.append("</div>");
-
-        if (subscriptions.isEmpty()) {
-            html.append("<p class=\"sub-admin__empty\">{{i18n:admin.subs.empty}}</p>");
-        } else {
-            html.append("<table class=\"user-table\">");
-            html.append("<thead><tr>");
-            html.append("<th>{{i18n:admin.subs.id}}</th>");
-            html.append("<th>{{i18n:admin.subs.subscriber}}</th>");
-            html.append("<th>{{i18n:admin.subs.service}}</th>");
-            html.append("<th>{{i18n:field.status}}</th>");
-            html.append("<th>{{i18n:admin.subs.started}}</th>");
-            html.append("<th>{{i18n:admin.subs.nextOrEnds}}</th>");
-            html.append("<th>{{i18n:admin.subs.minTermEnds}}</th>");
-            html.append("<th>{{i18n:admin.subs.period}}</th>");
-            html.append("<th>{{i18n:field.actions}}</th>");
-            html.append("</tr></thead><tbody>");
-
-            for (Subscription sub : subscriptions) {
-                String shortId = sub.id().toString().substring(0, 8) + "…";
-                String email = emailsById.get(sub.subscriberId());
-                String subscriberLabel = email != null
-                        ? email
-                        : sub.subscriberId().toString().substring(0, 8) + "…";
-                Service svc = servicesById.get(sub.serviceId());
-                String serviceName = svc != null ? svc.name() : sub.serviceId().toString();
-
-                Instant nextOrEnds = (sub.cancelAtPeriodEnd() || sub.status() == SubscriptionStatus.CANCELED)
-                        ? sub.endsAt()
-                        : sub.nextBillingAt();
-
-                html.append("<tr")
-                        .append(sub.status() == SubscriptionStatus.CANCELED ? " class=\"row-deleted\"" : "")
-                        .append(">");
-                html.append("<td><span class=\"id-cell\" title=\"")
-                        .append(escape(sub.id().toString())).append("\">")
-                        .append(escape(shortId)).append("</span></td>");
-                html.append("<td><a class=\"table-link\" href=\"/admin/users/profile/")
-                        .append(escape(sub.subscriberId().toString())).append("\">")
-                        .append(escape(subscriberLabel)).append("</a></td>");
-                html.append("<td>").append(escape(serviceName)).append("</td>");
-                html.append("<td><span class=\"status-badge ")
-                        .append(subscriptionBadgeClass(sub.status()))
-                        .append("\">")
-                        .append(subscriptionStatusI18n(sub.status()))
-                        .append("</span>");
-                if (sub.status() == SubscriptionStatus.ACTIVE && sub.cancelAtPeriodEnd()) {
-                    html.append(" <span class=\"sub-admin__tag\">{{i18n:admin.subs.canceling}}</span>");
-                }
-                html.append("</td>");
-                html.append("<td class=\"sub-admin__mono\">").append(escape(formatInstant(sub.startedAt()))).append("</td>");
-                html.append("<td class=\"sub-admin__mono\">").append(escape(formatInstant(nextOrEnds))).append("</td>");
-                html.append("<td class=\"sub-admin__mono\">").append(escape(formatInstant(sub.minTermEndsAt()))).append("</td>");
-                html.append("<td>#").append(sub.nextPeriodNo()).append("</td>");
-                html.append("<td><div class=\"sub-admin__actions\">");
-                if ((sub.status() == SubscriptionStatus.ACTIVE && !sub.cancelAtPeriodEnd())
-                        || sub.status() == SubscriptionStatus.SUSPENDED) {
-                    html.append("<form method=\"post\" action=\"")
-                            .append(BASE_PATH).append("/subscriptions/cancel\">");
-                    html.append(csrfInput(request));
-                    html.append("<input type=\"hidden\" name=\"subscriptionId\" value=\"")
-                            .append(escape(sub.id().toString())).append("\">");
-                    html.append("<button class=\"sub-admin__btn sub-admin__btn--danger\" type=\"submit\">");
-                    html.append("{{i18n:client.action.cancel}}");
-                    html.append("</button></form>");
-                } else {
-                    html.append("<span class=\"sub-admin__muted\">—</span>");
-                }
-                html.append("</div></td>");
-                html.append("</tr>");
-            }
-
-            html.append("</tbody></table>");
-        }
-        html.append("</section>");
-        html.append("</div>");
+        Map<String, Object> model = new HashMap<>();
+        model.put("basePath", BASE_PATH);
+        model.put("csrfParam", request.csrfParameterName());
+        model.put("csrfToken", request.csrfToken());
+        model.put("services", serviceRows);
+        model.put("subscriptions", subscriptionRows);
+        putBannerVars(model, request.parameter("status").orElse(null), SUCCESS_BANNERS, ERROR_BANNERS);
 
         return PluginPageResponse.html(
                 "{{i18n:admin.title}}",
-                html.toString(),
+                HtmlTemplates.render("admin/catalog.html", model),
                 List.of(request.assetsBasePath() + "/admin.css"),
                 List.of()
+        );
+    }
+
+    private static Map<String, Object> toSubscriptionRow(
+            Subscription sub,
+            Map<UUID, Service> servicesById,
+            Map<UUID, String> emailsById
+    ) {
+        String shortId = sub.id().toString().substring(0, 8) + "…";
+        String email = emailsById.get(sub.subscriberId());
+        String subscriberLabel = email != null
+                ? email
+                : sub.subscriberId().toString().substring(0, 8) + "…";
+        Service svc = servicesById.get(sub.serviceId());
+        String serviceName = svc != null ? svc.name() : sub.serviceId().toString();
+
+        Instant nextOrEnds = (sub.cancelAtPeriodEnd() || sub.status() == SubscriptionStatus.CANCELED)
+                ? sub.endsAt()
+                : sub.nextBillingAt();
+
+        boolean canceling = sub.status() == SubscriptionStatus.ACTIVE && sub.cancelAtPeriodEnd();
+        boolean canCancel = (sub.status() == SubscriptionStatus.ACTIVE && !sub.cancelAtPeriodEnd())
+                || sub.status() == SubscriptionStatus.SUSPENDED;
+
+        return Map.ofEntries(
+                Map.entry("id", sub.id().toString()),
+                Map.entry("shortId", shortId),
+                Map.entry("subscriberId", sub.subscriberId().toString()),
+                Map.entry("subscriberLabel", subscriberLabel),
+                Map.entry("serviceName", serviceName),
+                Map.entry("isCanceled", sub.status() == SubscriptionStatus.CANCELED),
+                Map.entry("statusBadgeClass", subscriptionBadgeClass(sub.status())),
+                Map.entry("statusI18n", subscriptionStatusI18n(sub.status())),
+                Map.entry("canceling", canceling),
+                Map.entry("startedAt", formatInstant(sub.startedAt())),
+                Map.entry("nextOrEnds", formatInstant(nextOrEnds)),
+                Map.entry("minTermEndsAt", formatInstant(sub.minTermEndsAt())),
+                Map.entry("nextPeriodNo", sub.nextPeriodNo()),
+                Map.entry("canCancel", canCancel)
         );
     }
 
@@ -292,62 +166,20 @@ public final class AdminSubscriptionPageHandler implements PluginPageHandler {
             return PluginPageResponse.notFound();
         }
 
-        StringBuilder html = new StringBuilder();
-        html.append("<div class=\"sub-admin\">");
-        html.append("<div class=\"sub-admin__top-row\">");
-        html.append("<div class=\"page-header\">");
-        html.append("<p class=\"eyebrow\">{{i18n:admin.eyebrow}}</p>");
-        html.append("<h1>{{i18n:admin.edit.heading}}</h1>");
-        html.append("<p class=\"page-subtitle\">").append(escape(service.name())).append("</p>");
-        html.append("</div>");
-        html.append("<a class=\"sub-admin__btn sub-admin__btn--ghost\" href=\"")
-                .append(BASE_PATH).append("/\">{{i18n:action.back}}</a>");
-        html.append("</div>");
-
-        appendBanner(html, request.parameter("status").orElse(null));
-
-        html.append("<section class=\"sub-admin__card sub-admin__card--narrow\">");
-        html.append("<form class=\"sub-admin__form\" method=\"post\" action=\"")
-                .append(BASE_PATH).append("/services/update\">");
-        html.append(csrfInput(request));
-        html.append("<input type=\"hidden\" name=\"id\" value=\"")
-                .append(escape(service.id().toString())).append("\">");
-
-        html.append("<label class=\"sub-admin__field\">");
-        html.append("<span>{{i18n:field.name}}</span>");
-        html.append("<input type=\"text\" name=\"name\" maxlength=\"200\" required value=\"")
-                .append(escape(service.name())).append("\">");
-        html.append("</label>");
-
-        html.append("<label class=\"sub-admin__field\">");
-        html.append("<span>{{i18n:field.description}}</span>");
-        html.append("<textarea name=\"description\" rows=\"3\">")
-                .append(escape(service.description())).append("</textarea>");
-        html.append("</label>");
-
-        html.append("<div class=\"sub-admin__row\">");
-        html.append("<label class=\"sub-admin__field\">");
-        html.append("<span>{{i18n:field.price}}</span>");
-        html.append("<input type=\"text\" disabled value=\"")
-                .append(escape(formatPrice(service.price()))).append("\">");
-        html.append("</label>");
-
-        html.append("<label class=\"sub-admin__field\">");
-        html.append("<span>{{i18n:field.minPeriods}}</span>");
-        html.append("<input type=\"number\" name=\"minPeriods\" min=\"0\" max=\"120\" required value=\"")
-                .append(service.minPeriods()).append("\">");
-        html.append("</label>");
-        html.append("</div>");
-
-        html.append("<button class=\"sub-admin__btn sub-admin__btn--primary\" type=\"submit\">");
-        html.append("{{i18n:admin.edit.submit}}");
-        html.append("</button>");
-        html.append("</form></section>");
-        html.append("</div>");
+        Map<String, Object> model = new HashMap<>();
+        model.put("basePath", BASE_PATH);
+        model.put("csrfParam", request.csrfParameterName());
+        model.put("csrfToken", request.csrfToken());
+        model.put("serviceId", service.id().toString());
+        model.put("serviceName", service.name());
+        model.put("serviceDescription", service.description());
+        model.put("servicePrice", formatPrice(service.price()));
+        model.put("minPeriods", service.minPeriods());
+        putBannerVars(model, request.parameter("status").orElse(null), SUCCESS_BANNERS, ERROR_BANNERS);
 
         return PluginPageResponse.html(
                 "{{i18n:admin.edit.heading}}",
-                html.toString(),
+                HtmlTemplates.render("admin/edit.html", model),
                 List.of(request.assetsBasePath() + "/admin.css"),
                 List.of()
         );
@@ -419,29 +251,5 @@ public final class AdminSubscriptionPageHandler implements PluginPageHandler {
             case SUSPENDED -> "{{i18n:status.sub.suspended}}";
             case CANCELED -> "{{i18n:status.sub.canceled}}";
         };
-    }
-
-    private static void appendBanner(StringBuilder html, String statusFlag) {
-        if (statusFlag == null || statusFlag.isBlank()) {
-            return;
-        }
-        String key;
-        boolean error = false;
-        switch (statusFlag) {
-            case "created" -> key = "{{i18n:admin.msg.created}}";
-            case "updated" -> key = "{{i18n:admin.msg.updated}}";
-            case "deleted" -> key = "{{i18n:admin.msg.deleted}}";
-            case "sub_canceled" -> key = "{{i18n:admin.msg.subCanceled}}";
-            case "invalid_input" -> {
-                key = "{{i18n:msg.invalidInput}}";
-                error = true;
-            }
-            default -> {
-                return;
-            }
-        }
-        html.append("<div class=\"sub-admin__alert ")
-                .append(error ? "sub-admin__alert--error" : "sub-admin__alert--success")
-                .append("\">").append(key).append("</div>");
     }
 }

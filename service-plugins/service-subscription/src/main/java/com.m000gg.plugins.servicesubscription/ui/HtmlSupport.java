@@ -1,11 +1,10 @@
 package com.m000gg.plugins.servicesubscription.ui;
 
-import com.m000gg.plugin.api.ui.PluginPageRequest;
-
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.Map;
 import java.util.UUID;
 
 final class HtmlSupport {
@@ -14,6 +13,33 @@ final class HtmlSupport {
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm 'UTC'").withZone(ZoneOffset.UTC);
 
     private HtmlSupport() {
+    }
+
+    static void putBannerVars(
+            Map<String, Object> model,
+            String statusFlag,
+            Map<String, String> successKeys,
+            Map<String, String> errorKeys
+    ) {
+        if (statusFlag != null && !statusFlag.isBlank()) {
+            String successKey = successKeys.get(statusFlag);
+            if (successKey != null) {
+                model.put("hasBanner", true);
+                model.put("bannerError", false);
+                model.put("bannerKey", successKey);
+                return;
+            }
+            String errorKey = errorKeys.get(statusFlag);
+            if (errorKey != null) {
+                model.put("hasBanner", true);
+                model.put("bannerError", true);
+                model.put("bannerKey", errorKey);
+                return;
+            }
+        }
+        model.put("hasBanner", false);
+        model.put("bannerError", false);
+        model.put("bannerKey", "");
     }
 
     //XSS defence
@@ -34,15 +60,6 @@ final class HtmlSupport {
             }
         }
         return out.toString();
-    }
-
-    //CSRF
-    static String csrfInput(PluginPageRequest request) {
-        return "<input type=\"hidden\" name=\""
-                + escape(request.csrfParameterName())
-                + "\" value=\""
-                + escape(request.csrfToken())
-                + "\">";
     }
 
     static String formatInstant(Instant instant) {
