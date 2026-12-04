@@ -1,5 +1,9 @@
 package com.m000gg.plugins.servicesubscription.ui;
 
+import com.m000gg.plugin.api.query.fx.ExchangeRate;
+import com.m000gg.plugin.api.query.fx.ExchangeRateDirectory;
+import com.m000gg.plugin.api.query.user.UserContact;
+import com.m000gg.plugin.api.query.user.UserDirectory;
 import com.m000gg.plugin.api.ui.PluginPageHandler;
 import com.m000gg.plugin.api.ui.PluginPageRequest;
 import com.m000gg.plugin.api.ui.PluginPageResponse;
@@ -16,12 +20,17 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.UUID;
 
 import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.formatInstant;
-import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.formatPrice;
+import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.formatMoney;
+import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.formatPriceForUser;
+import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.normalizeCurrency;
 import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.parseUuid;
 import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.putBannerVars;
+import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.resolveBaseCurrency;
+import static com.m000gg.plugins.servicesubscription.ui.HtmlSupport.safeFindRate;
 
 public final class ClientSubscriptionPageHandler implements PluginPageHandler {
 
@@ -37,9 +46,21 @@ public final class ClientSubscriptionPageHandler implements PluginPageHandler {
     );
 
     private final SubscriptionService subscriptionService;
+    private final UserDirectory users;
+    private final ExchangeRateDirectory exchangeRates;
 
     public ClientSubscriptionPageHandler(SubscriptionService subscriptionService) {
+        this(subscriptionService, null, null);
+    }
+
+    public ClientSubscriptionPageHandler(
+            SubscriptionService subscriptionService,
+            UserDirectory users,
+            ExchangeRateDirectory exchangeRates
+    ) {
         this.subscriptionService = Objects.requireNonNull(subscriptionService, "subscriptionService");
+        this.users = users;
+        this.exchangeRates = exchangeRates;
     }
 
     @Override
@@ -83,12 +104,18 @@ public final class ClientSubscriptionPageHandler implements PluginPageHandler {
             }
         }
 
+        String baseCurrency = resolveBaseCurrency(exchangeRates);
+        String userCurrency = resolveUserCurrency(subscriberId);
+        ExchangeRate userQuote = safeFindRate(exchangeRates, baseCurrency, userCurrency).orElse(null);
+
         List<Map<String, Object>> subscriptionCards = subscriptions.stream()
-                .map(sub -> toSubscriptionCard(sub, servicesById.get(sub.serviceId())))
+                .map(sub -> toSubscriptionCard(
+                        sub, servicesById.get(sub.serviceId()), baseCurrency, userQuote, userCurrency))
                 .toList();
 
         List<Map<String, Object>> catalogCards = activeServices.stream()
-                .map(service -> toCatalogCard(service, liveByServiceId.get(service.id())))
+                .map(service -> toCatalogCard(
+                        service, liveByServiceId.get(service.id()), baseCurrency, userQuote, userCurrency))
                 .toList();
 
         Map<String, Object> model = new HashMap<>();
@@ -107,9 +134,16 @@ public final class ClientSubscriptionPageHandler implements PluginPageHandler {
         );
     }
 
-    private static Map<String, Object> toSubscriptionCard(Subscription sub, Service svc) {
+    private static Map<String, Object> toSubscriptionCard(
+            Subscription sub,
+            Service svc,
+            String baseCurrency,
+            ExchangeRate userQuote,
+            String userCurrency
+    ) {
         String serviceName = svc != null ? svc.name() : sub.serviceId().toString();
-        String priceText = svc != null ? formatPrice(svc.price()) : "—";
+        String priceText = formatPriceForUser(
+                svc != null ? svc.price() : null, baseCurrency, userQuote, userCurrency);
         int svcMinPeriods = svc != null ? svc.minPeriods() : 0;
 
         boolean isActive = sub.status() == SubscriptionStatus.ACTIVE;
@@ -139,12 +173,18 @@ public final class ClientSubscriptionPageHandler implements PluginPageHandler {
         );
     }
 
-    private static Map<String, Object> toCatalogCard(Service service, Subscription existingLive) {
+    private static Map<String, Object> toCatalogCard(
+            Service service,
+            Subscription existingLive,
+            String baseCurrency,
+            ExchangeRate userQuote,
+            String userCurrency
+    ) {
         return Map.of(
                 "id", service.id().toString(),
                 "name", service.name(),
                 "description", service.description(),
-                "price", formatPrice(service.price()),
+                "price", formatPriceForUser(service.price(), baseCurrency, userQuote, userCurrency),
                 "hasMinTerm", service.minPeriods() > 0,
                 "minPeriods", service.minPeriods(),
                 "alreadyActive", existingLive != null && existingLive.status() == SubscriptionStatus.ACTIVE,
@@ -173,13 +213,22 @@ public final class ClientSubscriptionPageHandler implements PluginPageHandler {
                 .orElse(subscription.serviceId().toString());
         List<SubscriptionCharge> charges = subscriptionService.findChargesBySubscription(subscriptionId);
 
+        String baseCurrency = resolveBaseCurrency(exchangeRates);
+        String userCurrency = resolveUserCurrency(request.userId());
+        ExchangeRate userQuote = safeFindRate(exchangeRates, baseCurrency, userCurrency).orElse(null);
+
         List<Map<String, Object>> chargeRows = charges.stream()
-                .map(charge -> Map.<String, Object>of(
-                        "periodNo", charge.periodNo(),
-                        "amount", formatPrice(charge.amount()),
-                        "success", charge.status() == SubscriptionChargeStatus.SUCCESS,
-                        "attemptedAt", formatInstant(charge.attemptedAt())
-                ))
+                .map(charge -> {
+                    String priceDisplay = charge.hasChargedSnapshot()
+                            ? formatMoney(charge.chargedAmount(), charge.chargedCurrency())
+                            : formatPriceForUser(charge.amount(), baseCurrency, userQuote, userCurrency);
+                    return Map.<String, Object>of(
+                            "periodNo", charge.periodNo(),
+                            "amount", priceDisplay,
+                            "success", charge.status() == SubscriptionChargeStatus.SUCCESS,
+                            "attemptedAt", formatInstant(charge.attemptedAt())
+                    );
+                })
                 .toList();
 
         String body = HtmlTemplates.render("client/charges.html", Map.of(
@@ -232,6 +281,22 @@ public final class ClientSubscriptionPageHandler implements PluginPageHandler {
         } catch (IllegalArgumentException | IllegalStateException e) {
             return PluginPageResponse.redirect("/?status=error");
         }
+    }
+
+    private String resolveUserCurrency(UUID userId) {
+        if (users == null || userId == null) {
+            return null;
+        }
+        Optional<UserContact> contact;
+        try {
+            contact = users.findContact(userId);
+        } catch (RuntimeException ex) {
+            return null;
+        }
+        if (contact == null || contact.isEmpty()) {
+            return null;
+        }
+        return normalizeCurrency(contact.get().userCurrency());
     }
 
     private static String statusBadgeClass(SubscriptionStatus status) {
