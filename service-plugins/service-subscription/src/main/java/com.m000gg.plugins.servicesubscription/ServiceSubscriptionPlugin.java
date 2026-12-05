@@ -66,6 +66,7 @@ public final class ServiceSubscriptionPlugin implements Plugin {
         this.billingScheduler.start();
 
         context.ui().registerAdminNavigation("{{i18n:admin.nav}}", "📦");
+        context.ui().registerClientNavigation("{{i18n:client.nav}}");
         context.ui().registerAdminPages(new AdminSubscriptionPageHandler(this.subscriptionService, exchangeRates));
         context.ui().registerClientPages(new ClientSubscriptionPageHandler(this.subscriptionService, users, exchangeRates));
         context.ui().registerClientDashboardSection(new SubscriptionsDashboardSection());

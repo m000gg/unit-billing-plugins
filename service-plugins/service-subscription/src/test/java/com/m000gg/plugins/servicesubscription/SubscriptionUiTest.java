@@ -46,6 +46,7 @@ class SubscriptionUiTest {
         plugin.onEnable(contextWith(new StubDatabase(List.of()), id -> Optional.empty(), req -> null, ui));
         try {
             assertThat(ui.adminNavTitle).isEqualTo("{{i18n:admin.nav}}");
+            assertThat(ui.clientNavTitle).isEqualTo("{{i18n:client.nav}}");
             assertThat(ui.adminHandler).isNotNull();
             assertThat(ui.clientHandler).isNotNull();
             assertThat(ui.dashboardSection).isInstanceOf(SubscriptionsDashboardSection.class);
@@ -672,6 +673,7 @@ class SubscriptionUiTest {
         private PluginPageHandler adminHandler;
         private PluginPageHandler clientHandler;
         private String adminNavTitle;
+        private String clientNavTitle;
         private ClientDashboardSection dashboardSection;
 
         @Override
@@ -687,6 +689,11 @@ class SubscriptionUiTest {
         @Override
         public void registerAdminNavigation(String title, String icon) {
             this.adminNavTitle = title;
+        }
+
+        @Override
+        public void registerClientNavigation(String title) {
+            this.clientNavTitle = title;
         }
 
         @Override

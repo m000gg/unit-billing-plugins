@@ -282,6 +282,10 @@ class ServiceSubscriptionPersistenceTest {
             }
 
             @Override
+            public void registerClientNavigation(String title) {
+            }
+
+            @Override
             public void registerClientDashboardSection(ClientDashboardSection section) {
             }
         };
