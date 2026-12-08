@@ -27,6 +27,10 @@ public final class SubscriptionRepository {
     }
 
     public void insert(Subscription subscription, Instant now) {
+        insertWithChargeClaim(subscription, now, null);
+    }
+
+    public void insertWithChargeClaim(Subscription subscription, Instant now, Instant claimUntil) {
         Objects.requireNonNull(subscription, "subscription");
         Objects.requireNonNull(now, "now");
         db.execute(
@@ -34,9 +38,10 @@ public final class SubscriptionRepository {
                 INSERT INTO subscription (
                     id, subscriber_id, service_id, status, started_at, min_term_ends_at,
                     ends_at, anchor_at, periods_since_anchor, next_period_no,
-                    next_billing_at, cancel_at_period_end, version, created_at, updated_at
+                    next_billing_at, cancel_at_period_end, charge_claim_until,
+                    version, created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 subscription.id(),
                 subscription.subscriberId(),
@@ -50,6 +55,7 @@ public final class SubscriptionRepository {
                 subscription.nextPeriodNo(),
                 subscription.nextBillingAt(),
                 subscription.cancelAtPeriodEnd(),
+                claimUntil,
                 subscription.version(),
                 now,
                 now
@@ -96,6 +102,88 @@ public final class SubscriptionRepository {
         );
     }
 
+    public boolean tryAcquireChargeClaim(
+            UUID subscriptionId,
+            long expectedVersion,
+            Instant now,
+            Instant claimUntil
+    ) {
+        Objects.requireNonNull(subscriptionId, "subscriptionId");
+        Objects.requireNonNull(now, "now");
+        Objects.requireNonNull(claimUntil, "claimUntil");
+        int updated = db.execute(
+                """
+                UPDATE subscription
+                SET charge_claim_until = ?,
+                    version = version + 1,
+                    updated_at = ?
+                WHERE id = ?
+                  AND version = ?
+                  AND status <> ?
+                  AND (charge_claim_until IS NULL OR charge_claim_until <= ?)
+                """,
+                claimUntil,
+                now,
+                subscriptionId,
+                expectedVersion,
+                SubscriptionStatus.CANCELED.name(),
+                now
+        );
+        return updated == 1;
+    }
+
+    public void releaseChargeClaim(UUID subscriptionId, Instant now) {
+        Objects.requireNonNull(subscriptionId, "subscriptionId");
+        Objects.requireNonNull(now, "now");
+        db.execute(
+                """
+                UPDATE subscription
+                SET charge_claim_until = NULL,
+                    version = version + 1,
+                    updated_at = ?
+                WHERE id = ? AND charge_claim_until IS NOT NULL
+                """,
+                now,
+                subscriptionId
+        );
+    }
+
+    public boolean completeChargeUpdate(Subscription subscription, Instant now) {
+        Objects.requireNonNull(subscription, "subscription");
+        Objects.requireNonNull(now, "now");
+        int updated = db.execute(
+                """
+                UPDATE subscription
+                SET status = ?,
+                    started_at = ?,
+                    min_term_ends_at = ?,
+                    ends_at = ?,
+                    anchor_at = ?,
+                    periods_since_anchor = ?,
+                    next_period_no = ?,
+                    next_billing_at = ?,
+                    cancel_at_period_end = ?,
+                    charge_claim_until = NULL,
+                    version = version + 1,
+                    updated_at = ?
+                WHERE id = ? AND version = ?
+                """,
+                subscription.status().name(),
+                subscription.startedAt(),
+                subscription.minTermEndsAt(),
+                subscription.endsAt(),
+                subscription.anchorAt(),
+                subscription.periodsSinceAnchor(),
+                subscription.nextPeriodNo(),
+                subscription.nextBillingAt(),
+                subscription.cancelAtPeriodEnd(),
+                now,
+                subscription.id(),
+                subscription.version()
+        );
+        return updated == 1;
+    }
+
     public boolean update(Subscription subscription, Instant now) {
         Objects.requireNonNull(subscription, "subscription");
         Objects.requireNonNull(now, "now");
@@ -113,7 +201,9 @@ public final class SubscriptionRepository {
                     cancel_at_period_end = ?,
                     version = version + 1,
                     updated_at = ?
-                WHERE id = ? AND version = ?
+                WHERE id = ?
+                  AND version = ?
+                  AND (charge_claim_until IS NULL OR charge_claim_until <= ?)
                 """,
                 subscription.status().name(),
                 subscription.startedAt(),
@@ -126,7 +216,8 @@ public final class SubscriptionRepository {
                 subscription.cancelAtPeriodEnd(),
                 now,
                 subscription.id(),
-                subscription.version()
+                subscription.version(),
+                now
         );
         return updated == 1;
     }

@@ -260,6 +260,9 @@ public final class ClientSubscriptionPageHandler implements PluginPageHandler {
             if (subscription.status() == SubscriptionStatus.ACTIVE) {
                 return PluginPageResponse.redirect("/?status=activated");
             }
+            if (subscription.status() == SubscriptionStatus.CANCELED) {
+                return PluginPageResponse.redirect("/?status=canceled");
+            }
             return PluginPageResponse.redirect("/?status=insufficient_funds");
         } catch (IllegalArgumentException | IllegalStateException e) {
             return PluginPageResponse.redirect("/?status=error");

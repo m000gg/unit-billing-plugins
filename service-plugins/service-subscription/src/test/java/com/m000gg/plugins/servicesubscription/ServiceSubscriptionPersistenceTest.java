@@ -28,10 +28,12 @@ import org.junit.jupiter.api.Test;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -223,6 +225,396 @@ class ServiceSubscriptionPersistenceTest {
         assertThat(charger.requests).isEmpty();
     }
 
+    @Test
+    void subscribeAndActivateClosesExpiredPendingCancellationWithoutCharging() {
+        UUID subscriberId = UUID.randomUUID();
+        UUID serviceId = UUID.randomUUID();
+        UUID subscriptionId = UUID.randomUUID();
+        Instant earlier = Instant.parse("2026-09-16T22:00:00Z");
+        Instant endsAt = Instant.parse("2026-11-01T00:00:00Z");
+        Instant now = Instant.parse("2026-11-16T22:00:00Z");
+
+        RowView activeServiceRow = mapBackedRow(Map.of(
+                "id", serviceId,
+                "name", "Cloud Storage",
+                "description", "100 GB",
+                "price", new BigDecimal("9.99"),
+                "status", ServiceStatus.ACTIVE.name(),
+                "min_periods", 1,
+                "period_unit", PeriodUnit.MONTH.name()
+        ));
+        RowView expiredSuspendedRow = mapBackedRow(Map.ofEntries(
+                Map.entry("id", subscriptionId),
+                Map.entry("subscriber_id", subscriberId),
+                Map.entry("service_id", serviceId),
+                Map.entry("status", SubscriptionStatus.SUSPENDED.name()),
+                Map.entry("started_at", earlier),
+                Map.entry("anchor_at", earlier),
+                Map.entry("min_term_ends_at", endsAt),
+                Map.entry("ends_at", endsAt),
+                Map.entry("periods_since_anchor", 1),
+                Map.entry("next_period_no", 2),
+                Map.entry("next_billing_at", earlier),
+                Map.entry("cancel_at_period_end", true),
+                Map.entry("version", 1L)
+        ));
+
+        RecordingPluginDatabase db = new RecordingPluginDatabase(activeServiceRow, expiredSuspendedRow);
+        UserDirectory users = id -> Optional.of(new UserContact("user@example.com", "en", "USD"));
+        RecordingBalanceCharger charger = new RecordingBalanceCharger(
+                new ChargeResult(ChargeStatus.SUCCESS, UUID.randomUUID(), new BigDecimal("9.99"), "USD", BigDecimal.ONE)
+        );
+
+        ServiceSubscriptionPlugin plugin = new ServiceSubscriptionPlugin();
+        plugin.onEnable(contextWith(db, users, charger));
+
+        Subscription result = plugin.subscriptionService().subscribeAndActivate(subscriberId, serviceId, now);
+
+        assertThat(result.status()).isEqualTo(SubscriptionStatus.CANCELED);
+        assertThat(result.endsAt()).isEqualTo(endsAt);
+        assertThat(charger.requests).isEmpty();
+        assertThat(db.executedSql).anyMatch(sql -> sql.contains("UPDATE subscription"));
+    }
+
+    @Test
+    void onBalanceToppedUpClosesExpiredPendingCancellationWithoutCharging() {
+        UUID subscriberId = UUID.randomUUID();
+        UUID serviceId = UUID.randomUUID();
+        UUID subscriptionId = UUID.randomUUID();
+        Instant earlier = Instant.parse("2026-09-16T22:00:00Z");
+        Instant endsAt = Instant.parse("2026-11-01T00:00:00Z");
+        Instant now = Instant.parse("2026-11-16T22:00:00Z");
+
+        RowView expiredSuspendedRow = mapBackedRow(Map.ofEntries(
+                Map.entry("id", subscriptionId),
+                Map.entry("subscriber_id", subscriberId),
+                Map.entry("service_id", serviceId),
+                Map.entry("status", SubscriptionStatus.SUSPENDED.name()),
+                Map.entry("started_at", earlier),
+                Map.entry("anchor_at", earlier),
+                Map.entry("min_term_ends_at", endsAt),
+                Map.entry("ends_at", endsAt),
+                Map.entry("periods_since_anchor", 1),
+                Map.entry("next_period_no", 2),
+                Map.entry("next_billing_at", earlier),
+                Map.entry("cancel_at_period_end", true),
+                Map.entry("version", 1L)
+        ));
+
+        RecordingPluginDatabase db = new RecordingPluginDatabase(null, expiredSuspendedRow);
+        UserDirectory users = id -> Optional.of(new UserContact("user@example.com", "en", "USD"));
+        RecordingBalanceCharger charger = new RecordingBalanceCharger(
+                new ChargeResult(ChargeStatus.SUCCESS, UUID.randomUUID(), new BigDecimal("9.99"), "USD", BigDecimal.ONE)
+        );
+
+        ServiceSubscriptionPlugin plugin = new ServiceSubscriptionPlugin();
+        plugin.onEnable(contextWith(db, users, charger));
+
+        int reactivated = plugin.subscriptionService().onBalanceToppedUp(subscriberId, now);
+
+        assertThat(reactivated).isZero();
+        assertThat(charger.requests).isEmpty();
+        assertThat(db.executedSql).anyMatch(sql -> sql.contains("UPDATE subscription"));
+    }
+
+    @Test
+    void activeChargeClaimBlocksConcurrentCancellationUntilChargeCompletes() {
+        UUID subscriberId = UUID.randomUUID();
+        UUID serviceId = UUID.randomUUID();
+        UUID subscriptionId = UUID.randomUUID();
+        UUID ledgerEntryId = UUID.randomUUID();
+        Instant earlier = Instant.parse("2026-10-16T22:00:00Z");
+        Instant now = Instant.parse("2026-11-16T22:00:00Z");
+
+        RowView activeServiceRow = mapBackedRow(Map.of(
+                "id", serviceId,
+                "name", "Cloud Storage",
+                "description", "100 GB",
+                "price", new BigDecimal("9.99"),
+                "status", ServiceStatus.ACTIVE.name(),
+                "min_periods", 0,
+                "period_unit", PeriodUnit.MONTH.name()
+        ));
+        Map<String, Object> subState = new HashMap<>(Map.ofEntries(
+                Map.entry("id", subscriptionId),
+                Map.entry("subscriber_id", subscriberId),
+                Map.entry("service_id", serviceId),
+                Map.entry("status", SubscriptionStatus.SUSPENDED.name()),
+                Map.entry("started_at", earlier),
+                Map.entry("anchor_at", earlier),
+                Map.entry("min_term_ends_at", earlier),
+                Map.entry("periods_since_anchor", 1),
+                Map.entry("next_period_no", 2),
+                Map.entry("next_billing_at", earlier),
+                Map.entry("cancel_at_period_end", false),
+                Map.entry("version", 1L)
+        ));
+
+        StatefulClaimDatabase db = new StatefulClaimDatabase(activeServiceRow, subState);
+        UserDirectory users = id -> Optional.of(new UserContact("user@example.com", "en", "USD"));
+        AtomicReference<SubscriptionService> serviceRef = new AtomicReference<>();
+        AtomicReference<Throwable> cancelFailureDuringCharge = new AtomicReference<>();
+
+        BalanceCharger racingCharger = request -> {
+            assertThat(db.chargeClaimUntil).isAfter(now);
+            try {
+                serviceRef.get().cancelSubscription(subscriptionId, now);
+            } catch (Throwable t) {
+                cancelFailureDuringCharge.set(t);
+            }
+            return new ChargeResult(ChargeStatus.SUCCESS, ledgerEntryId, new BigDecimal("9.99"), "USD", BigDecimal.ONE);
+        };
+
+        ServiceSubscriptionPlugin plugin = new ServiceSubscriptionPlugin();
+        plugin.onEnable(contextWith(db, users, racingCharger));
+        serviceRef.set(plugin.subscriptionService());
+
+        Subscription resumed = plugin.subscriptionService().subscribeAndActivate(subscriberId, serviceId, now);
+
+        assertThat(cancelFailureDuringCharge.get())
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(resumed.status()).isEqualTo(SubscriptionStatus.ACTIVE);
+        assertThat(db.chargeClaimUntil).isNull();
+        assertThat(db.recordedChargeIds).containsExactly(ledgerEntryId);
+
+        Subscription canceledAfterCharge = plugin.subscriptionService().cancelSubscription(subscriptionId, now);
+        assertThat(canceledAfterCharge.status()).isEqualTo(SubscriptionStatus.ACTIVE);
+        assertThat(canceledAfterCharge.cancelAtPeriodEnd()).isTrue();
+    }
+
+    @Test
+    void concurrentCancellationAfterClaimConflictKeepsRecordedChargeAndPreservesCancellation() {
+        UUID subscriberId = UUID.randomUUID();
+        UUID serviceId = UUID.randomUUID();
+        UUID subscriptionId = UUID.randomUUID();
+        UUID ledgerEntryId = UUID.randomUUID();
+        Instant earlier = Instant.parse("2026-10-16T22:00:00Z");
+        Instant now = Instant.parse("2026-11-16T22:00:00Z");
+
+        RowView activeServiceRow = mapBackedRow(Map.of(
+                "id", serviceId,
+                "name", "Cloud Storage",
+                "description", "100 GB",
+                "price", new BigDecimal("9.99"),
+                "status", ServiceStatus.ACTIVE.name(),
+                "min_periods", 3,
+                "period_unit", PeriodUnit.MONTH.name()
+        ));
+        Map<String, Object> subState = new HashMap<>(Map.ofEntries(
+                Map.entry("id", subscriptionId),
+                Map.entry("subscriber_id", subscriberId),
+                Map.entry("service_id", serviceId),
+                Map.entry("status", SubscriptionStatus.ACTIVE.name()),
+                Map.entry("started_at", earlier),
+                Map.entry("anchor_at", earlier),
+                Map.entry("min_term_ends_at", Instant.parse("2027-01-16T22:00:00Z")),
+                Map.entry("periods_since_anchor", 1),
+                Map.entry("next_period_no", 2),
+                Map.entry("next_billing_at", now),
+                Map.entry("cancel_at_period_end", false),
+                Map.entry("version", 1L)
+        ));
+
+        StatefulClaimDatabase db = new StatefulClaimDatabase(activeServiceRow, subState);
+        UserDirectory users = id -> Optional.of(new UserContact("user@example.com", "en", "USD"));
+        AtomicReference<SubscriptionService> serviceRef = new AtomicReference<>();
+
+        BalanceCharger chargerWithExpiredClaimCancel = request -> {
+            // Simulate lease expiration before a concurrent cancellation commits during charging.
+            db.chargeClaimUntil = now.minusSeconds(1);
+            serviceRef.get().cancelSubscription(subscriptionId, now);
+            return new ChargeResult(ChargeStatus.SUCCESS, ledgerEntryId, new BigDecimal("9.99"), "USD", BigDecimal.ONE);
+        };
+
+        ServiceSubscriptionPlugin plugin = new ServiceSubscriptionPlugin();
+        plugin.onEnable(contextWith(db, users, chargerWithExpiredClaimCancel));
+        serviceRef.set(plugin.subscriptionService());
+
+        int processed = plugin.subscriptionService().processDueSubscriptions(now, 10);
+
+        assertThat(processed).isEqualTo(1);
+        assertThat(db.recordedChargeIds).containsExactly(ledgerEntryId);
+        assertThat(db.chargeClaimUntil).isNull();
+        assertThat(subState.get("cancel_at_period_end")).isEqualTo(true);
+        assertThat(subState.get("next_period_no")).isEqualTo(3);
+    }
+
+    @Test
+    void failedBalanceChargerCallReleasesChargeClaimForLaterCancellation() {
+        UUID subscriberId = UUID.randomUUID();
+        UUID serviceId = UUID.randomUUID();
+        UUID subscriptionId = UUID.randomUUID();
+        Instant earlier = Instant.parse("2026-10-16T22:00:00Z");
+        Instant now = Instant.parse("2026-11-16T22:00:00Z");
+
+        RowView activeServiceRow = mapBackedRow(Map.of(
+                "id", serviceId,
+                "name", "Cloud Storage",
+                "description", "100 GB",
+                "price", new BigDecimal("9.99"),
+                "status", ServiceStatus.ACTIVE.name(),
+                "min_periods", 0,
+                "period_unit", PeriodUnit.MONTH.name()
+        ));
+        Map<String, Object> subState = new HashMap<>(Map.ofEntries(
+                Map.entry("id", subscriptionId),
+                Map.entry("subscriber_id", subscriberId),
+                Map.entry("service_id", serviceId),
+                Map.entry("status", SubscriptionStatus.SUSPENDED.name()),
+                Map.entry("started_at", earlier),
+                Map.entry("anchor_at", earlier),
+                Map.entry("min_term_ends_at", earlier),
+                Map.entry("periods_since_anchor", 1),
+                Map.entry("next_period_no", 2),
+                Map.entry("next_billing_at", earlier),
+                Map.entry("cancel_at_period_end", false),
+                Map.entry("version", 1L)
+        ));
+
+        StatefulClaimDatabase db = new StatefulClaimDatabase(activeServiceRow, subState);
+        UserDirectory users = id -> Optional.of(new UserContact("user@example.com", "en", "USD"));
+        BalanceCharger failingCharger = request -> {
+            throw new IllegalStateException("Exchange rate unavailable");
+        };
+
+        ServiceSubscriptionPlugin plugin = new ServiceSubscriptionPlugin();
+        plugin.onEnable(contextWith(db, users, failingCharger));
+
+        assertThatThrownBy(() -> plugin.subscriptionService().subscribeAndActivate(subscriberId, serviceId, now))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Exchange rate unavailable");
+
+        assertThat(db.chargeClaimUntil).isNull();
+        Subscription canceled = plugin.subscriptionService().cancelSubscription(subscriptionId, now);
+        assertThat(canceled.status()).isEqualTo(SubscriptionStatus.CANCELED);
+    }
+
+    @Test
+    void staleServiceUpdateDoesNotRestoreConcurrentlyDeletedService() {
+        UUID serviceId = UUID.randomUUID();
+        Instant now = Instant.parse("2026-11-16T22:00:00Z");
+
+        RowView activeServiceRow = mapBackedRow(Map.of(
+                "id", serviceId,
+                "name", "Cloud Storage",
+                "description", "100 GB",
+                "price", new BigDecimal("9.99"),
+                "status", ServiceStatus.ACTIVE.name(),
+                "min_periods", 1,
+                "period_unit", PeriodUnit.MONTH.name()
+        ));
+
+        PluginDatabase deletedOnUpdateDb = new PluginDatabase() {
+            private String currentStatus = ServiceStatus.ACTIVE.name();
+
+            @Override
+            public <T> List<T> query(String sql, RowMapper<T> mapper, Object... params) {
+                return List.of();
+            }
+
+            @Override
+            public <T> Optional<T> queryOne(String sql, RowMapper<T> mapper, Object... params) {
+                if (sql.contains("FROM service")) {
+                    // Service is loaded as ACTIVE before another transaction deletes it.
+                    Optional<T> result = Optional.ofNullable(mapper.map(activeServiceRow));
+                    currentStatus = ServiceStatus.DELETED.name();
+                    return result;
+                }
+                return Optional.empty();
+            }
+
+            @Override
+            public int execute(String sql, Object... params) {
+                if (sql.contains("UPDATE service")) {
+                    String expectedStatus = (String) params[6];
+                    return currentStatus.equals(expectedStatus) ? 1 : 0;
+                }
+                return 1;
+            }
+
+            @Override
+            public <T> T inTransaction(Supplier<T> action) {
+                return action.get();
+            }
+
+            @Override
+            public void inTransaction(Runnable action) {
+                action.run();
+            }
+        };
+
+        ServiceSubscriptionPlugin plugin = new ServiceSubscriptionPlugin();
+        plugin.onEnable(contextWith(deletedOnUpdateDb, id -> Optional.empty(), req -> null));
+
+        assertThatThrownBy(() -> plugin.subscriptionService()
+                .updateService(serviceId, "Renamed", "New desc", 2, now))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining(serviceId.toString());
+    }
+
+    @Test
+    void concurrentTopUpDuringInFlightSuspensionRetriesSubscriptionAfterSuspendCommits() {
+        UUID subscriberId = UUID.randomUUID();
+        UUID serviceId = UUID.randomUUID();
+        UUID subscriptionId = UUID.randomUUID();
+        UUID ledgerEntryId = UUID.randomUUID();
+        Instant earlier = Instant.parse("2026-10-16T22:00:00Z");
+        Instant now = Instant.parse("2026-11-16T22:00:00Z");
+
+        RowView activeServiceRow = mapBackedRow(Map.of(
+                "id", serviceId,
+                "name", "Cloud Storage",
+                "description", "100 GB",
+                "price", new BigDecimal("9.99"),
+                "status", ServiceStatus.ACTIVE.name(),
+                "min_periods", 0,
+                "period_unit", PeriodUnit.MONTH.name()
+        ));
+        Map<String, Object> subState = new HashMap<>(Map.ofEntries(
+                Map.entry("id", subscriptionId),
+                Map.entry("subscriber_id", subscriberId),
+                Map.entry("service_id", serviceId),
+                Map.entry("status", SubscriptionStatus.ACTIVE.name()),
+                Map.entry("started_at", earlier),
+                Map.entry("anchor_at", earlier),
+                Map.entry("min_term_ends_at", earlier),
+                Map.entry("periods_since_anchor", 1),
+                Map.entry("next_period_no", 2),
+                Map.entry("next_billing_at", now),
+                Map.entry("cancel_at_period_end", false),
+                Map.entry("version", 1L)
+        ));
+
+        StatefulClaimDatabase db = new StatefulClaimDatabase(activeServiceRow, subState);
+        UserDirectory users = id -> Optional.of(new UserContact("user@example.com", "en", "USD"));
+        AtomicReference<SubscriptionService> serviceRef = new AtomicReference<>();
+        List<ChargeRequest> chargeRequests = new ArrayList<>();
+
+        BalanceCharger racingCharger = request -> {
+            chargeRequests.add(request);
+            if (chargeRequests.size() == 1) {
+                // First billing attempt fails, and top-up event arrives before suspension commits.
+                int immediate = serviceRef.get().onBalanceToppedUp(subscriberId, now.plusSeconds(5));
+                assertThat(immediate).isZero();
+                return new ChargeResult(ChargeStatus.INSUFFICIENT_FUNDS, null, null, null, null);
+            }
+            return new ChargeResult(ChargeStatus.SUCCESS, ledgerEntryId, new BigDecimal("9.99"), "USD", BigDecimal.ONE);
+        };
+
+        ServiceSubscriptionPlugin plugin = new ServiceSubscriptionPlugin();
+        plugin.onEnable(contextWith(db, users, racingCharger));
+        serviceRef.set(plugin.subscriptionService());
+
+        int processed = plugin.subscriptionService().processDueSubscriptions(now, 10);
+
+        assertThat(processed).isEqualTo(1);
+        assertThat(chargeRequests).hasSize(2);
+        assertThat(subState.get("status")).isEqualTo(SubscriptionStatus.ACTIVE.name());
+        assertThat(subState.get("next_period_no")).isEqualTo(3);
+        assertThat(db.recordedChargeIds).containsExactly(ledgerEntryId);
+        assertThat(db.chargeClaimUntil).isNull();
+    }
+
     private static RowView mapBackedRow(Map<String, Object> values) {
         return new RowView() {
             @Override
@@ -379,6 +771,12 @@ class ServiceSubscriptionPersistenceTest {
 
         @Override
         public <T> List<T> query(String sql, RowMapper<T> mapper, Object... params) {
+            if (sql.contains("FROM subscription_charge")) {
+                return List.of();
+            }
+            if (sql.contains("FROM subscription")) {
+                return subscriptionRow == null ? List.of() : List.of(mapper.map(subscriptionRow));
+            }
             if (singleRow == null) {
                 return List.of();
             }
@@ -389,6 +787,9 @@ class ServiceSubscriptionPersistenceTest {
         public <T> Optional<T> queryOne(String sql, RowMapper<T> mapper, Object... params) {
             if (sql.contains("FROM service")) {
                 return singleRow == null ? Optional.empty() : Optional.ofNullable(mapper.map(singleRow));
+            }
+            if (sql.contains("FROM subscription_charge")) {
+                return Optional.empty();
             }
             if (sql.contains("FROM subscription")) {
                 return subscriptionRow == null ? Optional.empty() : Optional.ofNullable(mapper.map(subscriptionRow));
@@ -412,6 +813,131 @@ class ServiceSubscriptionPersistenceTest {
         @Override
         public void inTransaction(Runnable action) {
             transactions++;
+            action.run();
+        }
+    }
+
+    private static final class StatefulClaimDatabase implements PluginDatabase {
+        private final RowView serviceRow;
+        private final Map<String, Object> subscriptionState;
+        private Instant chargeClaimUntil;
+        private final List<UUID> recordedChargeIds = new ArrayList<>();
+
+        private StatefulClaimDatabase(RowView serviceRow, Map<String, Object> subscriptionState) {
+            this.serviceRow = serviceRow;
+            this.subscriptionState = subscriptionState;
+        }
+
+        @Override
+        public <T> List<T> query(String sql, RowMapper<T> mapper, Object... params) {
+            if (sql.contains("FROM subscription_charge")) {
+                return List.of();
+            }
+            if (sql.contains("FROM subscription")) {
+                return List.of(mapper.map(mapBackedRow(subscriptionState)));
+            }
+            if (sql.contains("FROM service")) {
+                return List.of(mapper.map(serviceRow));
+            }
+            return List.of();
+        }
+
+        @Override
+        public <T> Optional<T> queryOne(String sql, RowMapper<T> mapper, Object... params) {
+            if (sql.contains("FROM service")) {
+                return Optional.ofNullable(mapper.map(serviceRow));
+            }
+            if (sql.contains("FROM subscription_charge")) {
+                UUID ledgerEntryId = recordedChargeIds.isEmpty() ? null : recordedChargeIds.getFirst();
+                return ledgerEntryId == null
+                        ? Optional.empty()
+                        : Optional.ofNullable(mapper.map(mapBackedRow(Map.of("id", ledgerEntryId))));
+            }
+            if (sql.contains("FROM subscription")) {
+                return Optional.ofNullable(mapper.map(mapBackedRow(subscriptionState)));
+            }
+            return Optional.empty();
+        }
+
+        @Override
+        public int execute(String sql, Object... params) {
+            if (sql.contains("INSERT INTO subscription_charge")) {
+                UUID ledgerId = (UUID) params[9];
+                if (ledgerId != null) {
+                    recordedChargeIds.add(ledgerId);
+                }
+                return 1;
+            }
+            if (sql.contains("SET charge_claim_until = ?")) {
+                Instant claimUntil = (Instant) params[0];
+                Instant now = (Instant) params[1];
+                long expectedVersion = (Long) params[3];
+                String excludedStatus = (String) params[4];
+                Instant leaseCheck = (Instant) params[5];
+                long currentVersion = (Long) subscriptionState.get("version");
+                String currentStatus = (String) subscriptionState.get("status");
+                boolean claimFree = chargeClaimUntil == null || !chargeClaimUntil.isAfter(leaseCheck);
+                if (currentVersion != expectedVersion || excludedStatus.equals(currentStatus) || !claimFree) {
+                    return 0;
+                }
+                chargeClaimUntil = claimUntil;
+                subscriptionState.put("version", currentVersion + 1);
+                subscriptionState.put("updated_at", now);
+                return 1;
+            }
+            if (sql.contains("charge_claim_until = NULL")) {
+                if (sql.contains("WHERE id = ? AND charge_claim_until IS NOT NULL")) {
+                    if (chargeClaimUntil == null) {
+                        return 0;
+                    }
+                    chargeClaimUntil = null;
+                    long currentVersion = (Long) subscriptionState.get("version");
+                    subscriptionState.put("version", currentVersion + 1);
+                    return 1;
+                }
+                long expectedVersion = (Long) params[11];
+                long currentVersion = (Long) subscriptionState.get("version");
+                if (currentVersion != expectedVersion) {
+                    return 0;
+                }
+                applySubscriptionUpdateParams(params, currentVersion);
+                chargeClaimUntil = null;
+                return 1;
+            }
+            if (sql.contains("UPDATE subscription")) {
+                long expectedVersion = (Long) params[11];
+                Instant nowCheck = (Instant) params[12];
+                long currentVersion = (Long) subscriptionState.get("version");
+                boolean claimFree = chargeClaimUntil == null || !chargeClaimUntil.isAfter(nowCheck);
+                if (currentVersion != expectedVersion || !claimFree) {
+                    return 0;
+                }
+                applySubscriptionUpdateParams(params, currentVersion);
+                return 1;
+            }
+            return 1;
+        }
+
+        private void applySubscriptionUpdateParams(Object[] params, long currentVersion) {
+            subscriptionState.put("status", params[0]);
+            subscriptionState.put("started_at", params[1]);
+            subscriptionState.put("min_term_ends_at", params[2]);
+            subscriptionState.put("ends_at", params[3]);
+            subscriptionState.put("anchor_at", params[4]);
+            subscriptionState.put("periods_since_anchor", params[5]);
+            subscriptionState.put("next_period_no", params[6]);
+            subscriptionState.put("next_billing_at", params[7]);
+            subscriptionState.put("cancel_at_period_end", params[8]);
+            subscriptionState.put("version", currentVersion + 1);
+        }
+
+        @Override
+        public <T> T inTransaction(Supplier<T> action) {
+            return action.get();
+        }
+
+        @Override
+        public void inTransaction(Runnable action) {
             action.run();
         }
     }

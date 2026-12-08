@@ -360,4 +360,25 @@ class SubscriptionTest {
         assertThatThrownBy(() -> subscription.cancel(APR_5)).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(subscription::close).isInstanceOf(IllegalStateException.class);
     }
+
+    @Test
+    void expiredPendingCancellationOnSuspendedCanBeClosedAndRejectsResume() {
+        Subscription subscription = activeSince(JAN_31, 3);
+        subscription.cancel(FEB_1);
+        subscription.suspend();
+
+        assertThat(subscription.hasExpiredCancellation(APR_5)).isFalse();
+        assertThatThrownBy(() -> subscription.closeExpiredCancellation(APR_5))
+                .isInstanceOf(IllegalStateException.class);
+
+        assertThat(subscription.hasExpiredCancellation(APR_30)).isTrue();
+        assertThat(subscription.hasExpiredCancellation(MAY_5)).isTrue();
+        assertThatThrownBy(() -> subscription.resume(APR_30))
+                .isInstanceOf(IllegalStateException.class);
+
+        subscription.closeExpiredCancellation(MAY_5);
+
+        assertThat(subscription.status()).isEqualTo(SubscriptionStatus.CANCELED);
+        assertThat(subscription.endsAt()).isEqualTo(APR_30);
+    }
 }

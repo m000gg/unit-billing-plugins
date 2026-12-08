@@ -84,14 +84,15 @@ public final class ServiceRepository {
                 """
                 UPDATE service
                 SET name = ?, description = ?, min_periods = ?, status = ?, updated_at = ?
-                WHERE id = ?
+                WHERE id = ? AND status = ?
                 """,
                 service.name(),
                 service.description(),
                 service.minPeriods(),
                 service.serviceStatus().name(),
                 now,
-                service.id()
+                service.id(),
+                ServiceStatus.ACTIVE.name()
         );
         return updated == 1;
     }

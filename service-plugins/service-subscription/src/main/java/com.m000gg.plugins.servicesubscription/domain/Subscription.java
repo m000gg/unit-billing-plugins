@@ -76,6 +76,10 @@ public final class Subscription {
             throw new IllegalStateException(
                     "Only a previously paid SUSPENDED subscription can be resumed, but it is " + status);
         }
+        if (hasExpiredCancellation(now)) {
+            throw new IllegalStateException(
+                    "Cannot resume a subscription whose cancellation deadline has elapsed");
+        }
         anchorAt = now;
         periodsSinceAnchor = 1;
         nextPeriodNo++;
@@ -141,6 +145,23 @@ public final class Subscription {
         if (!shouldClose()) {
             throw new IllegalStateException(
                     "Subscription cannot be closed now, status is " + status);
+        }
+        status = SubscriptionStatus.CANCELED;
+    }
+
+    /** True when a suspended subscription has a pending cancellation whose deadline has elapsed. */
+    public boolean hasExpiredCancellation(Instant now) {
+        Objects.requireNonNull(now, "now");
+        return status == SubscriptionStatus.SUSPENDED
+                && cancelAtPeriodEnd
+                && endsAt != null
+                && !now.isBefore(endsAt);
+    }
+
+    public void closeExpiredCancellation(Instant now) {
+        if (!hasExpiredCancellation(now)) {
+            throw new IllegalStateException(
+                    "Subscription cancellation deadline has not elapsed, status is " + status);
         }
         status = SubscriptionStatus.CANCELED;
     }

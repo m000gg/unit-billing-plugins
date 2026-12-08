@@ -42,6 +42,21 @@ public final class SubscriptionChargeRepository {
         );
     }
 
+    public boolean hasSuccessfulCharge(UUID subscriptionId, int periodNo) {
+        Objects.requireNonNull(subscriptionId, "subscriptionId");
+        return db.queryOne(
+                """
+                SELECT id
+                FROM subscription_charge
+                WHERE subscription_id = ? AND period_no = ? AND status = ?
+                """,
+                row -> row.getUuid("id"),
+                subscriptionId,
+                periodNo,
+                SubscriptionChargeStatus.SUCCESS.name()
+        ).isPresent();
+    }
+
     public List<SubscriptionCharge> findBySubscriptionId(UUID subscriptionId) {
         Objects.requireNonNull(subscriptionId, "subscriptionId");
         return db.query(
