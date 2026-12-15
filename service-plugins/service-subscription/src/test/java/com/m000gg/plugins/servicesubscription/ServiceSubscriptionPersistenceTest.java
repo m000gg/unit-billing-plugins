@@ -23,10 +23,15 @@ import com.m000gg.plugins.servicesubscription.domain.Service;
 import com.m000gg.plugins.servicesubscription.domain.ServiceStatus;
 import com.m000gg.plugins.servicesubscription.domain.Subscription;
 import com.m000gg.plugins.servicesubscription.domain.SubscriptionStatus;
+import com.m000gg.plugins.servicesubscription.infrastructure.ServiceRepository;
+import com.m000gg.plugins.servicesubscription.infrastructure.SubscriptionChargeRepository;
+import com.m000gg.plugins.servicesubscription.infrastructure.SubscriptionRepository;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -615,6 +620,312 @@ class ServiceSubscriptionPersistenceTest {
         assertThat(db.chargeClaimUntil).isNull();
     }
 
+    @Test
+    void staleWorkerFailureDoesNotReleaseReplacementChargeClaim() {
+        UUID subscriberId = UUID.randomUUID();
+        UUID serviceId = UUID.randomUUID();
+        UUID subscriptionId = UUID.randomUUID();
+        Instant earlier = Instant.parse("2026-10-16T22:00:00Z");
+        Instant now = Instant.parse("2026-11-16T22:00:00Z");
+        Instant workerBClaimUntil = now.plusSeconds(90);
+
+        RowView activeServiceRow = mapBackedRow(Map.of(
+                "id", serviceId,
+                "name", "Cloud Storage",
+                "description", "100 GB",
+                "price", new BigDecimal("9.99"),
+                "status", ServiceStatus.ACTIVE.name(),
+                "min_periods", 0,
+                "period_unit", PeriodUnit.MONTH.name()
+        ));
+        Map<String, Object> subState = new HashMap<>(Map.ofEntries(
+                Map.entry("id", subscriptionId),
+                Map.entry("subscriber_id", subscriberId),
+                Map.entry("service_id", serviceId),
+                Map.entry("status", SubscriptionStatus.SUSPENDED.name()),
+                Map.entry("started_at", earlier),
+                Map.entry("anchor_at", earlier),
+                Map.entry("min_term_ends_at", earlier),
+                Map.entry("periods_since_anchor", 1),
+                Map.entry("next_period_no", 2),
+                Map.entry("next_billing_at", earlier),
+                Map.entry("cancel_at_period_end", false),
+                Map.entry("version", 1L)
+        ));
+
+        StatefulClaimDatabase db = new StatefulClaimDatabase(activeServiceRow, subState);
+        UserDirectory users = id -> Optional.of(new UserContact("user@example.com", "en", "USD"));
+        BalanceCharger staleWorkerFailsAfterReplacementClaim = request -> {
+            // Worker A's lease expired and Worker B already replaced it (version bumped to 3).
+            db.chargeClaimUntil = workerBClaimUntil;
+            subState.put("version", 3L);
+            throw new IllegalStateException("Worker A timed out");
+        };
+
+        ServiceSubscriptionPlugin plugin = new ServiceSubscriptionPlugin();
+        plugin.onEnable(contextWith(db, users, staleWorkerFailsAfterReplacementClaim));
+
+        assertThatThrownBy(() -> plugin.subscriptionService().subscribeAndActivate(subscriberId, serviceId, now))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Worker A timed out");
+
+        assertThat(db.chargeClaimUntil).isEqualTo(workerBClaimUntil);
+        assertThat(subState.get("version")).isEqualTo(3L);
+    }
+
+    @Test
+    void staleWorkerReconciliationDoesNotAdvanceAlreadyAppliedPeriodTwice() {
+        UUID subscriberId = UUID.randomUUID();
+        UUID serviceId = UUID.randomUUID();
+        UUID subscriptionId = UUID.randomUUID();
+        UUID ledgerEntryId = UUID.randomUUID();
+        Instant earlier = Instant.parse("2026-10-16T22:00:00Z");
+        Instant now = Instant.parse("2026-11-16T22:00:00Z");
+
+        RowView activeServiceRow = mapBackedRow(Map.of(
+                "id", serviceId,
+                "name", "Cloud Storage",
+                "description", "100 GB",
+                "price", new BigDecimal("9.99"),
+                "status", ServiceStatus.ACTIVE.name(),
+                "min_periods", 0,
+                "period_unit", PeriodUnit.MONTH.name()
+        ));
+        Map<String, Object> subState = new HashMap<>(Map.ofEntries(
+                Map.entry("id", subscriptionId),
+                Map.entry("subscriber_id", subscriberId),
+                Map.entry("service_id", serviceId),
+                Map.entry("status", SubscriptionStatus.ACTIVE.name()),
+                Map.entry("started_at", earlier),
+                Map.entry("anchor_at", earlier),
+                Map.entry("min_term_ends_at", earlier),
+                Map.entry("periods_since_anchor", 1),
+                Map.entry("next_period_no", 2),
+                Map.entry("next_billing_at", now),
+                Map.entry("cancel_at_period_end", false),
+                Map.entry("version", 1L)
+        ));
+
+        StatefulClaimDatabase db = new StatefulClaimDatabase(activeServiceRow, subState);
+        UserDirectory users = id -> Optional.of(new UserContact("user@example.com", "en", "USD"));
+        AtomicReference<SubscriptionService> serviceRef = new AtomicReference<>();
+        List<ChargeRequest> requests = new ArrayList<>();
+
+        BalanceCharger racingCharger = request -> {
+            requests.add(request);
+            if (requests.size() == 1) {
+                // Worker A's lease expires and Worker B finishes billing period 2 first.
+                db.chargeClaimUntil = now.minusSeconds(1);
+                int processedByB = serviceRef.get().processDueSubscriptions(now, 10);
+                assertThat(processedByB).isEqualTo(1);
+            }
+            return new ChargeResult(ChargeStatus.SUCCESS, ledgerEntryId, new BigDecimal("9.99"), "USD", BigDecimal.ONE);
+        };
+
+        ServiceSubscriptionPlugin plugin = new ServiceSubscriptionPlugin();
+        plugin.onEnable(contextWith(db, users, racingCharger));
+        serviceRef.set(plugin.subscriptionService());
+
+        int processedByA = plugin.subscriptionService().processDueSubscriptions(now, 10);
+
+        assertThat(processedByA).isEqualTo(1);
+        assertThat(subState.get("next_period_no")).isEqualTo(3);
+        assertThat(subState.get("periods_since_anchor")).isEqualTo(2);
+        assertThat(subState.get("version")).isEqualTo(4L);
+        assertThat(db.recordedChargeIds).containsExactly(ledgerEntryId);
+    }
+
+    @Test
+    void batchBillingAndTopUpRetryUseFreshLeaseTimestampPerItem() {
+        UUID subscriberId = UUID.randomUUID();
+        UUID serviceId = UUID.randomUUID();
+        UUID sub1Id = UUID.randomUUID();
+        UUID sub2Id = UUID.randomUUID();
+        Instant earlier = Instant.parse("2026-10-16T22:00:00Z");
+        Instant batchStart = Instant.parse("2026-11-16T22:00:00Z");
+        Instant pastEventTime = batchStart.minusSeconds(600);
+        AtomicReference<Instant> clockNow = new AtomicReference<>(batchStart);
+        Clock mutableClock = new Clock() {
+            @Override
+            public java.time.ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(java.time.ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return clockNow.get();
+            }
+        };
+
+        RowView serviceRow = mapBackedRow(Map.of(
+                "id", serviceId,
+                "name", "Cloud Storage",
+                "description", "100 GB",
+                "price", new BigDecimal("9.99"),
+                "status", ServiceStatus.ACTIVE.name(),
+                "min_periods", 0,
+                "period_unit", PeriodUnit.MONTH.name()
+        ));
+
+        Map<UUID, Map<String, Object>> subscriptionsById = new HashMap<>();
+        subscriptionsById.put(sub1Id, new HashMap<>(Map.ofEntries(
+                Map.entry("id", sub1Id),
+                Map.entry("subscriber_id", subscriberId),
+                Map.entry("service_id", serviceId),
+                Map.entry("status", SubscriptionStatus.ACTIVE.name()),
+                Map.entry("started_at", earlier),
+                Map.entry("anchor_at", earlier),
+                Map.entry("min_term_ends_at", earlier),
+                Map.entry("periods_since_anchor", 1),
+                Map.entry("next_period_no", 2),
+                Map.entry("next_billing_at", batchStart),
+                Map.entry("cancel_at_period_end", false),
+                Map.entry("version", 1L)
+        )));
+        subscriptionsById.put(sub2Id, new HashMap<>(Map.ofEntries(
+                Map.entry("id", sub2Id),
+                Map.entry("subscriber_id", subscriberId),
+                Map.entry("service_id", serviceId),
+                Map.entry("status", SubscriptionStatus.ACTIVE.name()),
+                Map.entry("started_at", earlier),
+                Map.entry("anchor_at", earlier),
+                Map.entry("min_term_ends_at", earlier),
+                Map.entry("periods_since_anchor", 1),
+                Map.entry("next_period_no", 2),
+                Map.entry("next_billing_at", batchStart),
+                Map.entry("cancel_at_period_end", false),
+                Map.entry("version", 1L)
+        )));
+
+        Map<UUID, Instant> claimsBySub = new HashMap<>();
+        List<Instant> observedLeaseClaims = new ArrayList<>();
+
+        PluginDatabase multiSubDb = new PluginDatabase() {
+            @Override
+            public <T> List<T> query(String sql, RowMapper<T> mapper, Object... params) {
+                if (sql.contains("FROM subscription_charge")) {
+                    return List.of();
+                }
+                if (sql.contains("FROM subscription")) {
+                    String statusFilter = sql.contains("next_billing_at <=")
+                            ? (String) params[0]
+                            : (String) params[1];
+                    return subscriptionsById.values().stream()
+                            .filter(s -> statusFilter.equals(s.get("status")))
+                            .map(ServiceSubscriptionPersistenceTest::mapBackedRow)
+                            .map(mapper::map)
+                            .toList();
+                }
+                return List.of();
+            }
+
+            @Override
+            public <T> Optional<T> queryOne(String sql, RowMapper<T> mapper, Object... params) {
+                if (sql.contains("FROM service")) {
+                    return Optional.ofNullable(mapper.map(serviceRow));
+                }
+                if (sql.contains("FROM subscription_charge")) {
+                    return Optional.empty();
+                }
+                if (sql.contains("FROM subscription")) {
+                    Map<String, Object> row = subscriptionsById.get((UUID) params[0]);
+                    return row == null ? Optional.empty() : Optional.ofNullable(mapper.map(mapBackedRow(row)));
+                }
+                return Optional.empty();
+            }
+
+            @Override
+            public int execute(String sql, Object... params) {
+                if (sql.contains("SET charge_claim_until = ?")) {
+                    Instant claimUntil = (Instant) params[0];
+                    UUID id = (UUID) params[2];
+                    long expectedVersion = (Long) params[3];
+                    Instant leaseCheck = (Instant) params[5];
+                    Map<String, Object> row = subscriptionsById.get(id);
+                    Instant existingClaim = claimsBySub.get(id);
+                    if ((Long) row.get("version") != expectedVersion
+                            || (existingClaim != null && existingClaim.isAfter(leaseCheck))) {
+                        return 0;
+                    }
+                    claimsBySub.put(id, claimUntil);
+                    observedLeaseClaims.add(claimUntil);
+                    row.put("version", expectedVersion + 1);
+                    return 1;
+                }
+                if (sql.contains("charge_claim_until = NULL") && sql.contains("SET status = ?")) {
+                    UUID id = (UUID) params[10];
+                    long expectedVersion = (Long) params[11];
+                    Map<String, Object> row = subscriptionsById.get(id);
+                    if ((Long) row.get("version") != expectedVersion) {
+                        return 0;
+                    }
+                    row.put("status", params[0]);
+                    row.put("next_period_no", params[6]);
+                    row.put("next_billing_at", params[7]);
+                    row.put("version", expectedVersion + 1);
+                    claimsBySub.remove(id);
+                    return 1;
+                }
+                return 1;
+            }
+
+            @Override
+            public <T> T inTransaction(Supplier<T> action) {
+                return action.get();
+            }
+
+            @Override
+            public void inTransaction(Runnable action) {
+                action.run();
+            }
+        };
+
+        List<ChargeRequest> requests = new ArrayList<>();
+        BalanceCharger slowCharger = request -> {
+            requests.add(request);
+            if (requests.size() == 1) {
+                // Item 1 takes 40 seconds (> 30s lease) before item 2 starts.
+                clockNow.set(batchStart.plusSeconds(40));
+                return new ChargeResult(ChargeStatus.INSUFFICIENT_FUNDS, null, null, null, null);
+            }
+            if (requests.size() == 2) {
+                // Item 2 runs at batchStart + 40s; its lease must extend to batchStart + 70s.
+                return new ChargeResult(ChargeStatus.INSUFFICIENT_FUNDS, null, null, null, null);
+            }
+            return new ChargeResult(ChargeStatus.SUCCESS, UUID.randomUUID(), new BigDecimal("9.99"), "USD", BigDecimal.ONE);
+        };
+
+        SubscriptionService service = new SubscriptionService(
+                multiSubDb,
+                new ServiceRepository(multiSubDb),
+                new SubscriptionRepository(multiSubDb),
+                new SubscriptionChargeRepository(multiSubDb),
+                id -> Optional.of(new UserContact("user@example.com", "en", "USD")),
+                slowCharger,
+                mutableClock
+        );
+
+        int processed = service.processDueSubscriptions(batchStart, 10);
+        assertThat(processed).isEqualTo(2);
+        assertThat(observedLeaseClaims).containsExactly(
+                batchStart.plusSeconds(30),
+                batchStart.plusSeconds(70)
+        );
+
+        clockNow.set(batchStart.plusSeconds(120));
+        int reactivated = service.onBalanceToppedUp(subscriberId, pastEventTime);
+        assertThat(reactivated).isEqualTo(2);
+        assertThat(observedLeaseClaims.subList(2, 4)).containsExactly(
+                batchStart.plusSeconds(150),
+                batchStart.plusSeconds(150)
+        );
+    }
+
     private static RowView mapBackedRow(Map<String, Object> values) {
         return new RowView() {
             @Override
@@ -886,12 +1197,13 @@ class ServiceSubscriptionPersistenceTest {
                 return 1;
             }
             if (sql.contains("charge_claim_until = NULL")) {
-                if (sql.contains("WHERE id = ? AND charge_claim_until IS NOT NULL")) {
-                    if (chargeClaimUntil == null) {
+                if (sql.contains("WHERE id = ? AND version = ? AND charge_claim_until IS NOT NULL")) {
+                    long expectedVersion = (Long) params[2];
+                    long currentVersion = (Long) subscriptionState.get("version");
+                    if (chargeClaimUntil == null || currentVersion != expectedVersion) {
                         return 0;
                     }
                     chargeClaimUntil = null;
-                    long currentVersion = (Long) subscriptionState.get("version");
                     subscriptionState.put("version", currentVersion + 1);
                     return 1;
                 }

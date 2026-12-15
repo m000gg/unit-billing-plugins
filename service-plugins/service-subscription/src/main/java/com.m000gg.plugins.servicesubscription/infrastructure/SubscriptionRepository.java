@@ -105,12 +105,14 @@ public final class SubscriptionRepository {
     public boolean tryAcquireChargeClaim(
             UUID subscriptionId,
             long expectedVersion,
-            Instant now,
-            Instant claimUntil
+            Instant leaseNow,
+            Instant claimUntil,
+            Instant updatedAt
     ) {
         Objects.requireNonNull(subscriptionId, "subscriptionId");
-        Objects.requireNonNull(now, "now");
+        Objects.requireNonNull(leaseNow, "leaseNow");
         Objects.requireNonNull(claimUntil, "claimUntil");
+        Objects.requireNonNull(updatedAt, "updatedAt");
         int updated = db.execute(
                 """
                 UPDATE subscription
@@ -123,16 +125,16 @@ public final class SubscriptionRepository {
                   AND (charge_claim_until IS NULL OR charge_claim_until <= ?)
                 """,
                 claimUntil,
-                now,
+                updatedAt,
                 subscriptionId,
                 expectedVersion,
                 SubscriptionStatus.CANCELED.name(),
-                now
+                leaseNow
         );
         return updated == 1;
     }
 
-    public void releaseChargeClaim(UUID subscriptionId, Instant now) {
+    public void releaseChargeClaim(UUID subscriptionId, long expectedVersion, Instant now) {
         Objects.requireNonNull(subscriptionId, "subscriptionId");
         Objects.requireNonNull(now, "now");
         db.execute(
@@ -141,10 +143,11 @@ public final class SubscriptionRepository {
                 SET charge_claim_until = NULL,
                     version = version + 1,
                     updated_at = ?
-                WHERE id = ? AND charge_claim_until IS NOT NULL
+                WHERE id = ? AND version = ? AND charge_claim_until IS NOT NULL
                 """,
                 now,
-                subscriptionId
+                subscriptionId,
+                expectedVersion
         );
     }
 
@@ -185,8 +188,13 @@ public final class SubscriptionRepository {
     }
 
     public boolean update(Subscription subscription, Instant now) {
+        return update(subscription, now, now);
+    }
+
+    public boolean update(Subscription subscription, Instant leaseNow, Instant updatedAt) {
         Objects.requireNonNull(subscription, "subscription");
-        Objects.requireNonNull(now, "now");
+        Objects.requireNonNull(leaseNow, "leaseNow");
+        Objects.requireNonNull(updatedAt, "updatedAt");
         int updated = db.execute(
                 """
                 UPDATE subscription
@@ -214,10 +222,10 @@ public final class SubscriptionRepository {
                 subscription.nextPeriodNo(),
                 subscription.nextBillingAt(),
                 subscription.cancelAtPeriodEnd(),
-                now,
+                updatedAt,
                 subscription.id(),
                 subscription.version(),
-                now
+                leaseNow
         );
         return updated == 1;
     }

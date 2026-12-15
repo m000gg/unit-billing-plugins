@@ -15,6 +15,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collection;
@@ -39,18 +40,39 @@ public final class SubscriptionService {
     private final SubscriptionChargeRepository chargeRepository;
     private final UserDirectory users;
     private final BalanceCharger balanceCharger;
+    private final Clock leaseClock;
     private final Map<UUID, Set<InFlightBillingAttempt>> inFlightBillingBySubscriber = new HashMap<>();
 
     private static final Logger log = LoggerFactory.getLogger(SubscriptionService.class);
     private static final Duration CHARGE_CLAIM_LEASE = Duration.ofSeconds(30);
 
-    public SubscriptionService(PluginDatabase db, ServiceRepository serviceRepository, SubscriptionRepository subscriptionRepository, SubscriptionChargeRepository chargeRepository, UserDirectory users, BalanceCharger balanceCharger ){
+    public SubscriptionService(
+            PluginDatabase db,
+            ServiceRepository serviceRepository,
+            SubscriptionRepository subscriptionRepository,
+            SubscriptionChargeRepository chargeRepository,
+            UserDirectory users,
+            BalanceCharger balanceCharger
+    ) {
+        this(db, serviceRepository, subscriptionRepository, chargeRepository, users, balanceCharger, Clock.systemUTC());
+    }
+
+    public SubscriptionService(
+            PluginDatabase db,
+            ServiceRepository serviceRepository,
+            SubscriptionRepository subscriptionRepository,
+            SubscriptionChargeRepository chargeRepository,
+            UserDirectory users,
+            BalanceCharger balanceCharger,
+            Clock leaseClock
+    ) {
         this.db = Objects.requireNonNull(db, "db");
         this.serviceRepository = Objects.requireNonNull(serviceRepository, "serviceRepository");
         this.subscriptionRepository = Objects.requireNonNull(subscriptionRepository, "subscriptionRepository");
         this.chargeRepository = Objects.requireNonNull(chargeRepository, "chargeRepository");
         this.users = Objects.requireNonNull(users, "users");
         this.balanceCharger = Objects.requireNonNull(balanceCharger, "balanceCharger");
+        this.leaseClock = Objects.requireNonNull(leaseClock, "leaseClock");
     }
 
     public Service createService(String name, String description, BigDecimal price, int minPeriods, Instant now) {
@@ -83,8 +105,9 @@ public final class SubscriptionService {
         Service service = serviceRepository.findById(serviceId)
                 .orElseThrow(() -> new IllegalArgumentException("Service not found: " + serviceId));
 
-        Instant claimUntil = now.plus(CHARGE_CLAIM_LEASE);
         Subscription subscription = db.inTransaction(() -> {
+            Instant leaseNow = leaseClock.instant();
+            Instant claimUntil = leaseNow.plus(CHARGE_CLAIM_LEASE);
             Optional<Subscription> existing = subscriptionRepository
                     .findLiveBySubscriberAndService(subscriberId, serviceId);
             if (existing.isPresent()) {
@@ -98,7 +121,8 @@ public final class SubscriptionService {
                 if (current.neverPaid() && !service.isAvailableForSubscription()) {
                     throw new IllegalArgumentException("Active service not found: " + serviceId);
                 }
-                if (!subscriptionRepository.tryAcquireChargeClaim(current.id(), current.version(), now, claimUntil)) {
+                if (!subscriptionRepository.tryAcquireChargeClaim(
+                        current.id(), current.version(), leaseNow, claimUntil, now)) {
                     throw new IllegalStateException("Concurrent update or charge in progress on subscription " + current.id());
                 }
                 return subscriptionRepository.findById(current.id()).orElse(current);
@@ -168,7 +192,7 @@ public final class SubscriptionService {
 
             subscription.cancel(now);
 
-            if (!subscriptionRepository.update(subscription, now)) {
+            if (!subscriptionRepository.update(subscription, leaseClock.instant(), now)) {
                 throw new IllegalStateException("Concurrent update on subscription " + subscriptionId);
             }
             return subscription;
@@ -199,20 +223,22 @@ public final class SubscriptionService {
 
     // process ONE subscription: close, continue OR suspend
     private boolean processSingleDue(UUID subscriptionId, Instant now) {
-        Instant claimUntil = now.plus(CHARGE_CLAIM_LEASE);
         Subscription subscription = db.inTransaction(() -> {
+            Instant leaseNow = leaseClock.instant();
+            Instant claimUntil = leaseNow.plus(CHARGE_CLAIM_LEASE);
             Subscription current = subscriptionRepository.findById(subscriptionId).orElse(null);
             if (current == null || !current.isDue(now)) {
                 return null;
             }
             if (current.shouldClose()) {
                 current.close();
-                if (!subscriptionRepository.update(current, now)) {
+                if (!subscriptionRepository.update(current, leaseNow, now)) {
                     throw new IllegalStateException("Concurrent update on subscription " + current.id());
                 }
                 return null;
             }
-            if (!subscriptionRepository.tryAcquireChargeClaim(current.id(), current.version(), now, claimUntil)) {
+            if (!subscriptionRepository.tryAcquireChargeClaim(
+                    current.id(), current.version(), leaseNow, claimUntil, now)) {
                 return null;
             }
             return subscriptionRepository.findById(current.id()).orElse(current);
@@ -227,7 +253,7 @@ public final class SubscriptionService {
             service = serviceRepository.findById(subscription.serviceId())
                     .orElseThrow(() -> new IllegalStateException("Service not found: " + subscription.serviceId()));
         } catch (RuntimeException e) {
-            releaseChargeClaimQuietly(subscription.id(), now, e);
+            releaseChargeClaimQuietly(subscription.id(), subscription.version(), now, e);
             throw e;
         }
 
@@ -281,10 +307,11 @@ public final class SubscriptionService {
 
     // process 1 SUSPENDED Subscription (try to pay for it)
     private boolean retrySuspended(UUID subscriptionId, Instant now) {
-        Instant claimUntil = now.plus(CHARGE_CLAIM_LEASE);
         record ClaimedRetry(Subscription subscription, Service service) {}
 
         ClaimedRetry claimed = db.inTransaction(() -> {
+            Instant leaseNow = leaseClock.instant();
+            Instant claimUntil = leaseNow.plus(CHARGE_CLAIM_LEASE);
             Subscription current = subscriptionRepository.findById(subscriptionId).orElse(null);
             if (current == null || current.status() != SubscriptionStatus.SUSPENDED) {
                 return null;
@@ -297,7 +324,8 @@ public final class SubscriptionService {
             if (current.neverPaid() && !service.isAvailableForSubscription()) {
                 return null;
             }
-            if (!subscriptionRepository.tryAcquireChargeClaim(current.id(), current.version(), now, claimUntil)) {
+            if (!subscriptionRepository.tryAcquireChargeClaim(
+                    current.id(), current.version(), leaseNow, claimUntil, now)) {
                 return null;
             }
             Subscription refreshed = subscriptionRepository.findById(current.id()).orElse(current);
@@ -368,7 +396,7 @@ public final class SubscriptionService {
                     "Subscription: " + service.name()
             ));
         } catch (RuntimeException e) {
-            releaseChargeClaimQuietly(claimed.id(), now, e);
+            releaseChargeClaimQuietly(claimed.id(), claimed.version(), now, e);
             throw e;
         }
 
@@ -380,7 +408,7 @@ public final class SubscriptionService {
                 return reconcileSuccessfulDebit(
                         claimed, service, periodNo, periodStart, chargeResult, suspendOnFailure, now, finalEx);
             }
-            releaseChargeClaimQuietly(claimed.id(), now, finalEx);
+            releaseChargeClaimQuietly(claimed.id(), claimed.version(), now, finalEx);
             throw finalEx;
         }
     }
@@ -396,7 +424,7 @@ public final class SubscriptionService {
     ) {
         recordChargeAttemptIfAbsent(claimed, periodNo, periodStart, service.price(), chargeResult, now);
 
-        applyChargeOutcome(claimed, service, chargeResult, suspendOnFailure, now);
+        applyChargeOutcome(claimed, service, periodNo, chargeResult, suspendOnFailure, now);
         if (subscriptionRepository.completeChargeUpdate(claimed, now)) {
             return claimed;
         }
@@ -413,6 +441,9 @@ public final class SubscriptionService {
             }
             return fresh != null ? fresh : claimed;
         }
+        if (fresh.nextPeriodNo() != periodNo) {
+            return fresh;
+        }
 
         if (chargeResult.status() == ChargeStatus.SUCCESS && fresh.hasExpiredCancellation(now)) {
             fresh.closeExpiredCancellation(now);
@@ -423,7 +454,7 @@ public final class SubscriptionService {
                     periodNo
             );
         } else {
-            applyChargeOutcome(fresh, service, chargeResult, suspendOnFailure, now);
+            applyChargeOutcome(fresh, service, periodNo, chargeResult, suspendOnFailure, now);
         }
 
         if (!subscriptionRepository.completeChargeUpdate(fresh, now)) {
@@ -455,13 +486,16 @@ public final class SubscriptionService {
                     );
                     return fresh != null ? fresh : claimed;
                 }
+                if (fresh.nextPeriodNo() != periodNo) {
+                    return fresh;
+                }
                 if (fresh.hasExpiredCancellation(now)) {
                     fresh.closeExpiredCancellation(now);
                 } else {
-                    applyChargeOutcome(fresh, service, chargeResult, suspendOnFailure, now);
+                    applyChargeOutcome(fresh, service, periodNo, chargeResult, suspendOnFailure, now);
                 }
                 if (!subscriptionRepository.completeChargeUpdate(fresh, now)) {
-                    subscriptionRepository.releaseChargeClaim(fresh.id(), now);
+                    subscriptionRepository.releaseChargeClaim(fresh.id(), fresh.version(), now);
                     log.error(
                             "Recorded successful debit (ledgerEntryId={}, subscriptionId={}, periodNo={}), but could not update subscription state after concurrent write",
                             chargeResult.ledgerEntryId(),
@@ -487,10 +521,14 @@ public final class SubscriptionService {
     private static void applyChargeOutcome(
             Subscription subscription,
             Service service,
+            int chargedPeriodNo,
             ChargeResult chargeResult,
             boolean suspendOnFailure,
             Instant now
     ) {
+        if (subscription.nextPeriodNo() != chargedPeriodNo) {
+            return;
+        }
         if (chargeResult.status() == ChargeStatus.SUCCESS) {
             if (subscription.status() == SubscriptionStatus.ACTIVE) {
                 subscription.recordPayment();
@@ -504,9 +542,14 @@ public final class SubscriptionService {
         }
     }
 
-    private void releaseChargeClaimQuietly(UUID subscriptionId, Instant now, RuntimeException cause) {
+    private void releaseChargeClaimQuietly(
+            UUID subscriptionId,
+            long expectedVersion,
+            Instant now,
+            RuntimeException cause
+    ) {
         try {
-            db.inTransaction(() -> subscriptionRepository.releaseChargeClaim(subscriptionId, now));
+            db.inTransaction(() -> subscriptionRepository.releaseChargeClaim(subscriptionId, expectedVersion, now));
         } catch (RuntimeException releaseEx) {
             log.warn("Failed to release charge claim on subscription {}", subscriptionId, releaseEx);
             cause.addSuppressed(releaseEx);
@@ -572,7 +615,7 @@ public final class SubscriptionService {
             return false;
         }
         subscription.closeExpiredCancellation(now);
-        if (!subscriptionRepository.update(subscription, now)) {
+        if (!subscriptionRepository.update(subscription, leaseClock.instant(), now)) {
             throw new IllegalStateException("Concurrent update on subscription " + subscription.id());
         }
         return true;
