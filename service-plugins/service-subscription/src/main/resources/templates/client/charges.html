@@ -1,0 +1,45 @@
+<div class="sub-client">
+    <div class="sub-client__header sub-client__header--row">
+        <div>
+            <p class="statement__eyebrow">{{i18n:client.eyebrow}}</p>
+            <h1 class="statement__title">{{i18n:client.charges.heading}}</h1>
+            <p class="statement__sub sub-client__sub">[[serviceName]]</p>
+        </div>
+        <a class="sub-client__btn sub-client__btn--ghost" href="[[basePath]]/">{{i18n:action.back}}</a>
+    </div>
+
+    <div class="ledger">
+        <div class="ledger__header">
+            <h2 class="ledger__title">{{i18n:client.charges.heading}}</h2>
+        </div>
+
+        [[#if charges]]
+        <table class="sub-client__table">
+            <thead>
+            <tr>
+                <th>{{i18n:client.charges.period}}</th>
+                <th>{{i18n:field.price}}</th>
+                <th>{{i18n:field.status}}</th>
+                <th>{{i18n:client.charges.date}}</th>
+            </tr>
+            </thead>
+            <tbody>
+            [[#each charges]]
+            <tr>
+                <td class="sub-client__mono">#[[periodNo]]</td>
+                <td class="sub-client__mono">[[amount]]</td>
+                <td>
+                    <span class="ledger-row__type-badge [[#if success]]sub-client__badge--active[[else]]sub-client__badge--suspended[[/if]]">
+                        [[#if success]]{{i18n:status.charge.success}}[[else]]{{i18n:status.charge.failed}}[[/if]]
+                    </span>
+                </td>
+                <td class="sub-client__mono">[[attemptedAt]]</td>
+            </tr>
+            [[/each]]
+            </tbody>
+        </table>
+        [[else]]
+        <div class="ledger__empty">{{i18n:client.charges.empty}}</div>
+        [[/if]]
+    </div>
+</div>

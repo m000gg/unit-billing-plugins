@@ -103,6 +103,32 @@ def deploy(String hostCredentialId, String knownHostsCredentialId, String sshCre
                      sudo systemctl start '$SERVICE_NAME' && \
                      sudo systemctl status '$SERVICE_NAME' --no-pager"
             '''
+
+            // nbu-exchange-rate
+            sh '''
+                scp -o UserKnownHostsFile="$KNOWN_HOSTS" -o StrictHostKeyChecking=yes \\
+                    fx-plugins/nbu-exchange-rate/target/nbu-exchange-rate-*.jar "$DEPLOY_HOST:$PLUGIN_DIR/nbu-exchange-rate.jar.new"
+
+                ssh -o UserKnownHostsFile="$KNOWN_HOSTS" -o StrictHostKeyChecking=yes "$DEPLOY_HOST" \
+                    "sudo systemctl stop '$SERVICE_NAME' && \
+                     sudo mv '$PLUGIN_DIR/nbu-exchange-rate.jar.new' '$PLUGIN_DIR/nbu-exchange-rate.jar' && \
+                     sudo chown 'unitbilling:unitbilling' '$PLUGIN_DIR/nbu-exchange-rate.jar' && \
+                     sudo systemctl start '$SERVICE_NAME' && \
+                     sudo systemctl status '$SERVICE_NAME' --no-pager"
+            '''
+
+            // service-subscription
+            sh '''
+                scp -o UserKnownHostsFile="$KNOWN_HOSTS" -o StrictHostKeyChecking=yes \\
+                    service-plugins/service-subscription/target/service-subscription-*.jar "$DEPLOY_HOST:$PLUGIN_DIR/service-subscription.jar.new"
+
+                ssh -o UserKnownHostsFile="$KNOWN_HOSTS" -o StrictHostKeyChecking=yes "$DEPLOY_HOST" \
+                    "sudo systemctl stop '$SERVICE_NAME' && \
+                     sudo mv '$PLUGIN_DIR/service-subscription.jar.new' '$PLUGIN_DIR/service-subscription.jar' && \
+                     sudo chown 'unitbilling:unitbilling' '$PLUGIN_DIR/service-subscription.jar' && \
+                     sudo systemctl start '$SERVICE_NAME' && \
+                     sudo systemctl status '$SERVICE_NAME' --no-pager"
+            '''
         }
     }
 }

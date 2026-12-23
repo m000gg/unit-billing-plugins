@@ -1,0 +1,146 @@
+<div class="sub-client">
+    <div class="sub-client__header">
+        <p class="statement__eyebrow">{{i18n:client.eyebrow}}</p>
+        <h1 class="statement__title">{{i18n:client.title}}</h1>
+        <p class="statement__sub sub-client__sub">{{i18n:client.subtitle}}</p>
+    </div>
+
+    [[#if hasBanner]]
+    <div class="sub-client__alert [[#if bannerError]]sub-client__alert--error[[else]]sub-client__alert--success[[/if]]">
+        [[raw:bannerKey]]
+    </div>
+    [[/if]]
+
+    <section class="sub-client__section">
+        <h2 class="sub-client__section-title">{{i18n:client.mine.heading}}</h2>
+
+        [[#if subscriptions]]
+        <div class="sub-client__list">
+            [[#each subscriptions]]
+            <article class="sub-client__card">
+                <div class="sub-client__card-head">
+                    <div>
+                        <h3 class="sub-client__name">[[serviceName]]</h3>
+                        <div class="sub-client__price">[[priceText]] / {{i18n:unit.month}}</div>
+                    </div>
+                    <span class="ledger-row__type-badge [[badgeClass]]">[[raw:statusI18n]]</span>
+                </div>
+
+                <div class="sub-client__meta">
+                    [[#if isActive]]
+                        [[#if cancelAtPeriodEnd]]
+                        <span>{{i18n:client.sub.endsAt}}: <strong>[[metaDate]]</strong></span>
+                        [[else]]
+                        <span>{{i18n:client.sub.nextBilling}}: <strong>[[metaDate]]</strong></span>
+                        [[/if]]
+                        [[#if hasMinTerm]]
+                        <span>{{i18n:client.sub.minTermEnds}}: [[minTermEndsAt]]</span>
+                        [[/if]]
+                    [[else]]
+                        [[#if isSuspended]]
+                        <span class="sub-client__warn">{{i18n:client.sub.suspendedHint}}</span>
+                        [[else]]
+                        <span>{{i18n:client.sub.endedAt}}: [[endedAt]]</span>
+                        [[/if]]
+                    [[/if]]
+                </div>
+
+                [[#if isSuspended]]
+                <form class="sub-client__subscribe-form" method="post" action="[[basePath]]/subscribe">
+                    <input type="hidden" name="[[csrfParam]]" value="[[csrfToken]]">
+                    <input type="hidden" name="serviceId" value="[[serviceId]]">
+                    <div class="sub-client__legal">
+                        <p class="sub-client__legal-text">
+                            {{i18n:client.legal.recurring}}
+                            [[#if svcHasMinTerm]]{{i18n:client.legal.minTermPrefix}} <strong>[[svcMinPeriods]] {{i18n:unit.month}}</strong>.[[else]]{{i18n:client.legal.noMinTerm}}[[/if]]
+                            {{i18n:client.legal.cancellation}}
+                        </p>
+                        <label class="sub-client__checkbox">
+                            <input type="checkbox" name="termsAccepted" value="true" required>
+                            <span>{{i18n:client.legal.checkbox}}</span>
+                        </label>
+                    </div>
+                    <div class="sub-client__actions">
+                        <a class="sub-client__btn sub-client__btn--ghost" href="[[basePath]]/charges?subscriptionId=[[id]]">{{i18n:client.action.charges}}</a>
+                        <button class="sub-client__btn sub-client__btn--primary" type="submit">{{i18n:client.action.retryPay}}</button>
+                    </div>
+                </form>
+                <div class="sub-client__actions">
+                    <form method="post" action="[[basePath]]/cancel">
+                        <input type="hidden" name="[[csrfParam]]" value="[[csrfToken]]">
+                        <input type="hidden" name="subscriptionId" value="[[id]]">
+                        <button class="sub-client__btn sub-client__btn--danger" type="submit">{{i18n:client.action.cancel}}</button>
+                    </form>
+                </div>
+                [[else]]
+                <div class="sub-client__actions">
+                    <a class="sub-client__btn sub-client__btn--ghost" href="[[basePath]]/charges?subscriptionId=[[id]]">{{i18n:client.action.charges}}</a>
+                    [[#if canCancel]]
+                    <form method="post" action="[[basePath]]/cancel">
+                        <input type="hidden" name="[[csrfParam]]" value="[[csrfToken]]">
+                        <input type="hidden" name="subscriptionId" value="[[id]]">
+                        <button class="sub-client__btn sub-client__btn--danger" type="submit">{{i18n:client.action.cancel}}</button>
+                    </form>
+                    [[/if]]
+                </div>
+                [[/if]]
+            </article>
+            [[/each]]
+        </div>
+        [[else]]
+        <div class="sub-client__card">
+            <p class="sub-client__empty">{{i18n:client.mine.empty}}</p>
+        </div>
+        [[/if]]
+    </section>
+
+    <section class="sub-client__section">
+        <h2 class="sub-client__section-title">{{i18n:client.catalog.heading}}</h2>
+
+        [[#if catalog]]
+        <div class="sub-client__catalog">
+            [[#each catalog]]
+            <article class="sub-client__card">
+                <h3 class="sub-client__name">[[name]]</h3>
+                [[#if description]]
+                <p class="sub-client__desc">[[description]]</p>
+                [[/if]]
+                <div class="sub-client__catalog-meta">
+                    <span class="sub-client__price">[[price]] / {{i18n:unit.month}}</span>
+                    [[#if hasMinTerm]]
+                    <span class="sub-client__term">{{i18n:field.minPeriods}}: [[minPeriods]] {{i18n:unit.month}}</span>
+                    [[/if]]
+                </div>
+
+                [[#if alreadyActive]]
+                <span class="ledger-row__type-badge sub-client__badge--active">{{i18n:client.catalog.alreadyActive}}</span>
+                [[else]]
+                <form class="sub-client__subscribe-form" method="post" action="[[basePath]]/subscribe">
+                    <input type="hidden" name="[[csrfParam]]" value="[[csrfToken]]">
+                    <input type="hidden" name="serviceId" value="[[id]]">
+                    <div class="sub-client__legal">
+                        <p class="sub-client__legal-text">
+                            {{i18n:client.legal.recurring}}
+                            [[#if hasMinTerm]]{{i18n:client.legal.minTermPrefix}} <strong>[[minPeriods]] {{i18n:unit.month}}</strong>.[[else]]{{i18n:client.legal.noMinTerm}}[[/if]]
+                            {{i18n:client.legal.cancellation}}
+                        </p>
+                        <label class="sub-client__checkbox">
+                            <input type="checkbox" name="termsAccepted" value="true" required>
+                            <span>{{i18n:client.legal.checkbox}}</span>
+                        </label>
+                    </div>
+                    <button class="sub-client__btn sub-client__btn--primary" type="submit">
+                        [[#if isRetry]]{{i18n:client.action.retryPay}}[[else]]{{i18n:client.action.subscribe}}[[/if]]
+                    </button>
+                </form>
+                [[/if]]
+            </article>
+            [[/each]]
+        </div>
+        [[else]]
+        <div class="sub-client__card">
+            <p class="sub-client__empty">{{i18n:client.catalog.empty}}</p>
+        </div>
+        [[/if]]
+    </section>
+</div>
